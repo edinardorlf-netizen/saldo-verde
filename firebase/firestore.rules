@@ -1,0 +1,141 @@
+rules_version = '2';
+// Saldo Verde · regras do Firestore (grupos compartilhados).
+// Mesma ideia das regras antigas do Supabase: cada pessoa só vê e mexe nos grupos de que participa.
+// Como aplicar: Firebase → Firestore Database → Regras → colar este arquivo inteiro → Publicar.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function logado() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function ship(gid) { return /databases/$(database)/documents/memberships/$(gid + '_' + uid()); }
+    function membro(gid) { return logado() && exists(ship(gid)); }
+    function admin(gid) { return membro(gid) && get(ship(gid)).data.role == 'admin'; }
+    function membroDepois(gid) { return logado() && existsAfter(ship(gid)); }
+    function so(campos) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos); }
+    function grupo(gid) { return get(/databases/$(database)/documents/groups/$(gid)).data; }
+    function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function valor(v) { return (v is int || v is float) && v > 0; }
+
+    // ---------- Grupos ----------
+    match /groups/{gid} {
+      allow read: if logado() && uid() in resource.data.memberUids;
+      allow create: if logado()
+        && request.resource.data.created_by == uid()
+        && request.resource.data.memberUids == [uid()]
+        && texto(request.resource.data.name, 1, 60)
+        && request.resource.data.kind in ['casa', 'viagem']
+        && texto(request.resource.data.invite_code, 6, 12)
+        && existsAfter(/databases/$(database)/documents/invites/$(request.resource.data.invite_code));
+      // admin muda nome, arquivar e a lista de logins (ao remover alguém)
+      allow update: if (admin(gid) && so(['name', 'archived', 'memberUids']) && texto(request.resource.data.name, 1, 60))
+        // quem entra pelo convite: só se acrescenta à lista
+        || (logado() && so(['memberUids'])
+            && request.resource.data.memberUids.toSet() == resource.data.memberUids.toSet().union([uid()].toSet())
+            && membroDepois(gid))
+        // quem sai: só se tira da lista
+        || (membro(gid) && so(['memberUids'])
+            && request.resource.data.memberUids.toSet() == resource.data.memberUids.toSet().difference([uid()].toSet())
+            && !existsAfter(ship(gid)));
+      allow delete: if admin(gid);
+    }
+
+    // ---------- Quem tem login em cada grupo (id = grupo_usuario) ----------
+    match /memberships/{id} {
+      allow get: if logado() && (resource == null || resource.data.user_id == uid() || membro(resource.data.group_id));
+      allow list: if membro(resource.data.group_id);
+      allow create: if logado() && id == request.resource.data.group_id + '_' + uid()
+        && request.resource.data.user_id == uid()
+        && (
+          // quem criou o grupo entra como administrador
+          (request.resource.data.role == 'admin'
+            && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.group_id)).data.created_by == uid()
+            && !exists(/databases/$(database)/documents/groups/$(request.resource.data.group_id)))
+          // quem entra pelo convite: precisa ter o nome dele no grupo, com o código certo
+          || (request.resource.data.role == 'membro'
+            && getAfter(/databases/$(database)/documents/members/$(request.resource.data.member_id)).data.user_id == uid()
+            && getAfter(/databases/$(database)/documents/members/$(request.resource.data.member_id)).data.group_id == request.resource.data.group_id
+            && getAfter(/databases/$(database)/documents/members/$(request.resource.data.member_id)).data.join_code
+               == grupo(request.resource.data.group_id).invite_code)
+        );
+      allow update: if admin(resource.data.group_id) && so(['role']) && request.resource.data.role in ['admin', 'membro'];
+      allow delete: if logado() && (resource.data.user_id == uid() || admin(resource.data.group_id));
+    }
+
+    // ---------- Convites (id = código) ----------
+    match /invites/{code} {
+      allow get: if logado();          // ver o grupo antes de entrar (só quem tem o código)
+      allow list: if false;
+      allow create: if logado()
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.group_id)).data.created_by == uid()
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.group_id)).data.invite_code == code;
+      allow update: if so(['open', 'name']) && (membro(resource.data.group_id) || membroDepois(resource.data.group_id));
+      allow delete: if admin(resource.data.group_id);
+    }
+
+    // ---------- Pessoas do grupo ----------
+    match /members/{mid} {
+      allow read: if membro(resource.data.group_id);
+      allow create: if
+        // admin cadastra alguém sem login (filho, quem ainda não entrou)
+        (admin(request.resource.data.group_id) && request.resource.data.user_id == null && texto(request.resource.data.name, 1, 40))
+        // criação do grupo: quem criou cadastra a si mesmo e os outros nomes
+        || (logado() && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.group_id)).data.created_by == uid()
+            && !exists(/databases/$(database)/documents/groups/$(request.resource.data.group_id))
+            && (request.resource.data.user_id == null || request.resource.data.user_id == uid()))
+        // entrar pelo convite com um nome novo
+        || (logado() && request.resource.data.user_id == uid() && request.resource.data.role == 'membro'
+            && request.resource.data.join_code == grupo(request.resource.data.group_id).invite_code
+            && texto(request.resource.data.name, 1, 40));
+      allow update: if
+        // admin edita nome, proporção, mesada, papel
+        (admin(resource.data.group_id) && so(['name', 'share', 'is_child', 'allowance', 'role', 'user_id'])
+          && request.resource.data.user_id == resource.data.user_id)
+        // admin tira o login de alguém (ao promover/remover) ou quem sai do grupo libera o próprio nome
+        || (membro(resource.data.group_id) && resource.data.user_id == uid() && so(['user_id', 'role'])
+            && request.resource.data.user_id == null && request.resource.data.role == 'membro')
+        || (admin(resource.data.group_id) && so(['role']))
+        // assumir um nome sem login, com o código do convite
+        || (logado() && resource.data.user_id == null && resource.data.is_child == false
+            && so(['user_id', 'join_code']) && request.resource.data.user_id == uid()
+            && request.resource.data.join_code == grupo(resource.data.group_id).invite_code);
+      allow delete: if admin(resource.data.group_id) && resource.data.user_id != uid();
+    }
+
+    // ---------- Despesas, acertos e contas fixas ----------
+    match /expenses/{eid} {
+      allow get: if logado() && (resource == null || membro(resource.data.group_id)); // conta fixa: ver se o mês já foi pago
+      allow list: if membro(resource.data.group_id);
+      allow create: if membro(request.resource.data.group_id) && request.resource.data.created_by == uid()
+        && valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80)
+        && request.resource.data.status in ['pago', 'previsto'];
+      allow update: if membro(resource.data.group_id) && request.resource.data.group_id == resource.data.group_id
+        && request.resource.data.created_by == resource.data.created_by
+        && valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80);
+      allow delete: if membro(resource.data.group_id) && (resource.data.created_by == uid() || admin(resource.data.group_id));
+    }
+
+    match /settlements/{sid} {
+      allow read: if membro(resource.data.group_id);
+      allow create: if membro(request.resource.data.group_id) && request.resource.data.created_by == uid()
+        && valor(request.resource.data.amount) && request.resource.data.from_member != request.resource.data.to_member;
+      allow delete: if membro(resource.data.group_id) && (resource.data.created_by == uid() || admin(resource.data.group_id));
+    }
+
+    match /recurring/{rid} {
+      allow read: if membro(resource.data.group_id);
+      allow create: if membro(request.resource.data.group_id) && request.resource.data.created_by == uid()
+        && valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80);
+      allow update: if membro(resource.data.group_id) && request.resource.data.group_id == resource.data.group_id
+        && request.resource.data.created_by == resource.data.created_by;
+      allow delete: if membro(resource.data.group_id) && (resource.data.created_by == uid() || admin(resource.data.group_id));
+    }
+
+    // ---------- Sugestões: qualquer um envia, ninguém lê pelo app ----------
+    match /feedback/{fid} {
+      allow create: if (request.resource.data.user_id == null || (logado() && request.resource.data.user_id == uid()))
+        && request.resource.data.kind in ['sugestao', 'problema', 'elogio']
+        && texto(request.resource.data.message, 3, 2000);
+      allow read, update, delete: if false;
+    }
+  }
+}

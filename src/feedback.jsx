@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { sb } from "./lib/supabase.js";
+import { sb } from "./lib/nuvem.js";
 import { Icon } from "./shared.jsx";
 
 /* ============================================================

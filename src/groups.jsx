@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { sb, appUrl } from "./lib/supabase.js";
+import { sb, appUrl } from "./lib/nuvem.js";
 import {
   MONTHS, MS, pad, ym, todayStr, addM, monthIdx, yearOf, monthLabel, shortMonth,
   r2, money, fmtDate, parseMoney, Icon, HBar, ConfirmX,
@@ -308,7 +308,7 @@ function NoCloud() {
       <div className="top" style={{ marginBottom: 0 }}><div><h1>Grupos</h1><p>Divida despesas da casa e de viagens</p></div></div>
       <div className="card empty" style={{ textAlign: "left" }}>
         <b>A conexão com a nuvem ainda não foi configurada</b>
-        Para usar grupos compartilhados, preencha o endereço e a chave pública do projeto no arquivo <code>config.js</code>.
+        Para usar grupos compartilhados, preencha a configuração do Firebase no arquivo <code>config.js</code>.
         Seu controle pessoal continua funcionando normalmente.
       </div>
     </div>
