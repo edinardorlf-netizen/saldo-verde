@@ -6,6 +6,7 @@ import {
 import { GroupsSection } from "./groups.jsx";
 import { FeedbackButton } from "./feedback.jsx";
 import { DividasSection } from "./dividas/Dividas.jsx";
+import { InvestimentosSection } from "./investimentos/Investimentos.jsx";
 import { Portao } from "./Portao.jsx";
 import { parcelasPrevistas, sugerirDivisao, registrar as registrarPagamento, desfazer as desfazerPagamento, pularMes as pularMesDaDivida, CATEGORIA as CAT_DIVIDAS } from "./dividas/motor/pagamentos.mjs";
 import { criarSincronia } from "./cofre/sincronia.mjs";
@@ -95,7 +96,7 @@ const ESTADOS = {
   erro: { txt: "Não foi possível ler os dados da nuvem", cls: "bad" },
 };
 
-const completar = (d) => ({ ...EMPTY, ...(d || {}), tx: (d && d.tx) || [], rec: (d && d.rec) || [], cards: (d && d.cards) || [], purchases: (d && d.purchases) || [], debts: (d && d.debts) || [], debtPays: (d && d.debtPays) || [] });
+const completar = (d) => ({ ...EMPTY, ...(d || {}), tx: (d && d.tx) || [], rec: (d && d.rec) || [], cards: (d && d.cards) || [], purchases: (d && d.purchases) || [], debts: (d && d.debts) || [], debtPays: (d && d.debtPays) || [], invest: (d && d.invest) || [], goals: (d && d.goals) || [] });
 
 /* Dados que este aparelho guardava antes de existir login (sem proteção). */
 function dadosAntigosDoAparelho() {
@@ -197,7 +198,7 @@ function makeSample() {
   return { tx, rec, cards, purchases, goal: 1000, sample: true };
 }
 
-const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], goal: 1000, sample: false };
+const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], invest: [], goals: [], goal: 1000, sample: false };
 
 /* ---------- Contas previstas e repetições ---------- */
 const daysIn = (m) => new Date(yearOf(m), monthIdx(m) + 1, 0).getDate();
@@ -561,6 +562,7 @@ const TABS = [
   { id: "cards", label: "Cartões", short: "Cartões", icon: "card", title: "Cartões", sub: "Limites, cores e parcelas futuras de cada cartão" },
   { id: "history", label: "Histórico", short: "Histórico", icon: "list", title: "Histórico", sub: "Tudo o que entrou e saiu no mês selecionado" },
   { id: "debts", label: "Dívidas", short: "Dívidas", icon: "scale", title: "Sair das dívidas", sub: "Coloque todas as dívidas no papel para montar um plano", noMonth: true },
+  { id: "invest", label: "Investimentos", short: "Investir", icon: "chart", title: "Investimentos e metas", sub: "Veja quanto você tem investido e programe suas metas", noMonth: true },
   { id: "groups", label: "Grupos", short: "Grupos", icon: "users", title: "Grupos", sub: "Despesas divididas com a família e em viagens", shared: true },
   { id: "tips", label: "Dicas", short: "Dicas", icon: "bulb", title: "Dicas financeiras", sub: "Estratégias simples para organizar e fazer o dinheiro render", noMobile: true },
 ];
@@ -843,6 +845,7 @@ function Overview({ data, setData, inst, sel, go }) {
             <button onClick={() => go("launch", "cartao")}><span className="qi" style={{ background: "#E8EEF6" }}>💳</span>Compra no cartão</button>
             <button onClick={() => go("history")}><span className="qi" style={{ background: "var(--amber-soft)" }}>📋</span>Ver histórico</button>
             <button onClick={() => go("debts")}><span className="qi" style={{ background: "var(--red-soft)" }}>⚖️</span>Minhas dívidas</button>
+            <button onClick={() => go("invest")}><span className="qi" style={{ background: "var(--green-soft)" }}>📈</span>Investimentos</button>
             <button onClick={() => go("tips")}><span className="qi" style={{ background: "var(--green-soft)" }}>💡</span>Dicas</button>
           </div>
         </div>
@@ -1529,7 +1532,8 @@ function AppLogado({ conta }) {
     cards: <Cards data={data} setData={setData} inst={inst} sel={sel} notify={setToast} />,
     history: <History data={data} setData={setData} inst={inst} sel={sel} notify={setToast} />,
     tips: <Tips data={data} inst={inst} sel={sel} />,
-    debts: <DividasSection data={data} setData={setData} notify={setToast} />,
+    invest: <InvestimentosSection data={data} setData={setData} notify={setToast} gastoMedio={r2([1, 2, 3].reduce((s, i) => s + monthStats(data, inst, addM(ym(new Date()), -i)).gasto, 0) / 3)} />,
+    debts: <DividasSection data={data} setData={setData} notify={setToast} rendaMes={(() => { const s = monthStats(data, inst, ym(new Date())); return r2(s.rec + s.recPend); })()} irParaLancar={() => go("launch")} />,
     groups: <GroupsSection sel={sel} setSel={setSel} notify={setToast} />,
   }[tab];
 
@@ -1578,12 +1582,12 @@ function AppLogado({ conta }) {
           </div>}
         </header>}
 
-        {data.sample && tab !== "groups" && tab !== "debts" && (
+        {data.sample && tab !== "groups" && tab !== "debts" && tab !== "invest" && (
           <div className="banner">
             <p>📝 Você está vendo <b>dados de exemplo</b> para explorar o app. Quando quiser, apague tudo e comece com seus próprios lançamentos.</p>
             <div className="btns">
               <button className={`btn sm${confirmClear ? " danger" : ""}`}
-                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)) }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
+                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
                 {confirmClear ? "Confirmar: apagar exemplos" : "Começar do zero"}
               </button>
               <button className="btn ghost" onClick={() => setData((d) => ({ ...d, sample: false }))}>Manter e ocultar aviso</button>

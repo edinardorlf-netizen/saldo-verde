@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from "react";
-import { Icon, ConfirmX, HBar, uid, todayStr, fmtDate } from "../shared.jsx";
+import { Icon, ConfirmX, HBar, uid, todayStr, fmtDate, monthLabel } from "../shared.jsx";
 import { lerCentavos, lerTaxa, formatarCentavos as reais, centavosParaCampo, formatarTaxa, taxaParaCampo, porTaxa } from "./motor/dinheiro.mjs";
 import {
   TIPOS, FORMAS, SITUACOES, tipoDe, formaDe, situacaoDe,
-  validarDivida, normalizarDivida, ativa, jurosDoMes, custoMensal, resumo, ordenar, dividasDeExemplo,
+  validarDivida, normalizarDivida, ativa, jurosDoMes, custoMensal, ordenar, dividasDeExemplo,
 } from "./motor/dividas.mjs";
 import { sugerirDivisao, validarPagamento, historico, totaisPagos, progresso, registrar, desfazer, excluirDividas } from "./motor/pagamentos.mjs";
+import { painel, LIMITE_ATENCAO, LIMITE_ALERTA } from "./motor/painel.mjs";
 
 /* ============================================================
    Sair das Dívidas — telas
@@ -48,6 +49,17 @@ textarea{font:inherit;color:inherit}
 .dv-pg-main{flex:1;min-width:0}
 .dv-pg-main b{display:block;font-variant-numeric:tabular-nums}
 .dv-pg-main span{display:block;font-size:12.5px;color:var(--muted)}
+.dv-sec{margin-top:18px;padding-top:16px;border-top:1px solid var(--line-2)}
+.dv-sec h3{margin:0 0 8px;font-size:13.5px;font-weight:700}
+.dv-duo{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--line-2)}
+.dv-duo i{display:block;height:100%}
+.dv-leg{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font-size:12.5px;color:var(--ink-2)}
+.dv-leg span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:var(--c)}
+.dv-nota{border-radius:10px;padding:10px 12px;font-size:13px;margin-top:10px;background:var(--line-2);color:var(--ink-2)}
+.dv-nota.ok{background:var(--green-tint);border:1px solid var(--green-soft)}
+.dv-nota.atencao{background:var(--amber-soft);border:1px solid #F3DFB5;color:#6B4A12}
+.dv-nota.alerta{background:var(--red-soft);border:1px solid #F5C9C9;color:#8A1F1F}
+.dv-nota b{color:inherit}
 .dv-prog{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin:14px 0 6px}
 @media (max-width:560px){.dv-total{font-size:26px}}
 `;
@@ -344,6 +356,83 @@ function Detalhe({ divida, pagamentos, onPagar, onEditar, onDesfazer, onVoltar }
   );
 }
 
+/* ---------- Painel: o retrato das dívidas ---------- */
+function listaDeNomes(nomes) {
+  const u = [...new Set(nomes)];
+  return u.length <= 1 ? u.join("") : `${u.slice(0, -1).join(", ")} e ${u[u.length - 1]}`;
+}
+
+function Painel({ p, irParaLancar }) {
+  const pago = p.pagos.totalCent;
+  const pctJuros = pago > 0 ? Math.round((p.pagos.jurosCent * 100) / pago) : 0;
+  const r = p.renda;
+  const prev = p.previsao;
+  return (
+    <div className="card">
+      <div className="card-h" style={{ marginBottom: 6 }}><h2>Total das dívidas</h2><small>{p.quantidade} em aberto{p.quitadas ? ` · ${p.quitadas} ${p.quitadas === 1 ? "quitada" : "quitadas"}` : ""}</small></div>
+      <div className="dv-total num">{reais(p.totalCent)}</div>
+      <div className="dv-facts">
+        <div className="dv-fact"><span>Custo por mês</span><b>{reais(p.custoMensalCent)}</b></div>
+        <div className="dv-fact"><span>Só de juros por mês</span><b>{reais(p.jurosMesCent)}</b></div>
+        {p.atrasadas > 0 && <div className="dv-fact ruim"><span>Atrasadas</span><b>{p.atrasadas}</b></div>}
+        {p.emNomeDeOutros > 0 && <div className="dv-fact"><span>Em nome de outras pessoas</span><b>{reais(p.emNomeDeOutrosCent)}</b></div>}
+      </div>
+
+      <div className="dv-sec">
+        <h3>Peso na sua renda</h3>
+        {r.nivel === "sem_renda" ? (
+          <div className="dv-nota">Lance suas receitas do mês para o app comparar o custo das dívidas com a sua renda. <button type="button" className="xbtn" onClick={irParaLancar}>Lançar receita</button></div>
+        ) : (
+          <>
+            <div className="dv-prog" style={{ marginTop: 0 }}><span>As dívidas levam <b>{r.pct}%</b> da renda do mês</span><span className="num">renda: {reais(r.rendaCent)}</span></div>
+            <HBar pct={Math.min(r.pct, 100)} color={r.nivel === "alerta" ? "#D64545" : r.nivel === "atencao" ? "#D9962B" : "#0E9F5A"} />
+            {r.nivel === "alerta" && <div className="dv-nota alerta" role="alert"><b>Alerta:</b> mais da metade da sua renda está indo para as dívidas ({reais(p.custoMensalCent)} por mês). Nesse nível é difícil manter as contas básicas. Vale priorizar uma renegociação.</div>}
+            {r.nivel === "atencao" && <div className="dv-nota atencao" role="alert"><b>Atenção:</b> as dívidas passam de {LIMITE_ATENCAO}% da sua renda. Evite assumir novas parcelas e veja o que dá para renegociar.</div>}
+            {r.nivel === "ok" && !p.crescendo && <div className="dv-nota ok">O custo mensal das dívidas está dentro de {LIMITE_ATENCAO}% da sua renda.</div>}
+            {p.crescendo && <div className="dv-nota atencao" role="alert"><b>Atenção:</b> você paga {reais(p.custoMensalCent)} por mês, mas os juros somam {reais(p.jurosMesCent)}. Do jeito que está, o total das dívidas cresce todo mês.</div>}
+            {r.jurosPct > 0 && <p className="hint" style={{ marginTop: 8 }}>Só os juros consomem {r.jurosPct}% da renda ({reais(p.jurosMesCent)} por mês).</p>}
+          </>
+        )}
+      </div>
+
+      <div className="dv-sec">
+        <h3>O que você já pagou</h3>
+        {pago === 0 ? (
+          <p className="hint" style={{ margin: 0 }}>Registre os pagamentos para ver quanto vai para juros e quanto realmente diminui a dívida.</p>
+        ) : (
+          <>
+            <div className="dv-duo" role="img" aria-label={`${100 - pctJuros}% abateu a dívida, ${pctJuros}% foi juros`}>
+              <i style={{ width: `${100 - pctJuros}%`, background: "#0E9F5A" }} /><i style={{ width: `${pctJuros}%`, background: "#D9962B" }} />
+            </div>
+            <div className="dv-leg">
+              <span style={{ "--c": "#0E9F5A" }}>Abateu a dívida: <b className="num">{reais(p.pagos.principalCent)}</b></span>
+              <span style={{ "--c": "#D9962B" }}>Juros: <b className="num">{reais(p.pagos.jurosCent)}</b> ({pctJuros}%)</span>
+            </div>
+          </>
+        )}
+        <div className="dv-prog"><span>{p.progressoPct}% do total já abatido</span><span className="num">{reais(p.abatidoCent)} de {reais(p.inicialCent)}</span></div>
+        <HBar pct={p.progressoPct} color="#0E9F5A" />
+      </div>
+
+      <div className="dv-sec">
+        <h3>Quando você fica livre das dívidas</h3>
+        {p.quantidade === 0 ? (
+          <div className="dv-nota ok">Você não tem dívidas em aberto. 🎉</div>
+        ) : prev.mes ? (
+          <div className="dv-nota ok">Pagando o combinado todo mês, a última dívida termina em <b>{monthLabel(prev.mes).toLowerCase()}</b> ({prev.meses} {prev.meses === 1 ? "mês" : "meses"}){prev.jurosCent > 0 ? <>, com mais <b className="num">{reais(prev.jurosCent)}</b> de juros até lá</> : null}.</div>
+        ) : (
+          <div className="dv-nota atencao">
+            <b>Ainda não dá para estimar uma data.</b>
+            {prev.soJuros.length > 0 && <><br />{listaDeNomes(prev.soJuros)}: o valor pago por mês só cobre os juros, então a dívida não diminui.</>}
+            {prev.semPlano.length > 0 && <><br />{listaDeNomes(prev.semPlano)}: não há valor mensal combinado.</>}
+          </div>
+        )}
+        <p className="hint" style={{ marginTop: 8 }}>Estimativa com os juros e valores cadastrados hoje. Atrasos, multas e novos acordos mudam essa conta.</p>
+      </div>
+    </div>
+  );
+}
+
 /* ---------- Lista ---------- */
 function Linha({ d, onAbrir }) {
   const sit = situacaoDe(d.situacao);
@@ -364,12 +453,12 @@ function Linha({ d, onAbrir }) {
   );
 }
 
-export function DividasSection({ data, setData, notify }) {
+export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }) {
   const dividas = data.debts || [];
   const pagamentos = data.debtPays || [];
   const [tela, setTela] = useState(null); /* null = lista · "nova" · { id, modo: "ver" | "editar" | "pagar" } */
   useEffect(() => { try { window.scrollTo(0, 0); } catch (e) { /* ignora */ } }, [tela]);
-  const r = resumo(dividas);
+  const p = painel(dividas, pagamentos, { rendaCent: Math.round((rendaMes || 0) * 100), hoje: todayStr() });
   const lista = ordenar(dividas);
   const temExemplo = dividas.some((d) => d.exemplo);
   const aberta = tela && tela !== "nova" ? dividas.find((d) => d.id === tela.id) : null;
@@ -440,16 +529,7 @@ export function DividasSection({ data, setData, notify }) {
         </div>
       ) : (
         <>
-          <div className="card">
-            <div className="card-h" style={{ marginBottom: 6 }}><h2>Total das dívidas</h2><small>{r.quantidade} em aberto{r.quitadas ? ` · ${r.quitadas} ${r.quitadas === 1 ? "quitada" : "quitadas"}` : ""}</small></div>
-            <div className="dv-total num">{reais(r.totalCent)}</div>
-            <div className="dv-facts">
-              <div className="dv-fact"><span>Custo por mês</span><b>{reais(r.custoMensalCent)}</b></div>
-              <div className="dv-fact"><span>Só de juros por mês</span><b>{reais(r.jurosMesCent)}</b></div>
-              {r.atrasadas > 0 && <div className="dv-fact ruim"><span>Atrasadas</span><b>{r.atrasadas}</b></div>}
-              {r.emNomeDeOutros > 0 && <div className="dv-fact"><span>Em nome de outras pessoas</span><b>{reais(r.emNomeDeOutrosCent)}</b></div>}
-            </div>
-          </div>
+          <Painel p={p} irParaLancar={irParaLancar} />
 
           <div className="card">
             <div className="card-h">
