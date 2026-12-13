@@ -9,6 +9,7 @@ import { sugerirDivisao, validarPagamento, historico, totaisPagos, progresso, re
 import { painel, LIMITE_ATENCAO, LIMITE_ALERTA } from "./motor/painel.mjs";
 import { Plano, ResumoDoPlano, pcss } from "./Plano.jsx";
 import { Simulador, scss } from "./Simulador.jsx";
+import { Conferencia, ResumoDaConferencia, ccss } from "./Conferencia.jsx";
 import { Lembretes, SecaoNegociacoes, FormRegistro, FormAcordo, ncss } from "./Negociacoes.jsx";
 import { lembretesPendentes, marcarLembrete, aplicarAcordo } from "./motor/negociacoes.mjs";
 
@@ -105,8 +106,8 @@ function Aviso() {
 }
 
 /* ---------- Formulário ---------- */
-function Formulario({ divida, onSalvar, onExcluir, onVoltar }) {
-  const [f, setF] = useState(divida ? paraFormulario(divida) : VAZIO);
+function Formulario({ divida, tipoInicial, onSalvar, onExcluir, onVoltar }) {
+  const [f, setF] = useState(divida ? paraFormulario(divida) : tipoInicial ? { ...VAZIO, tipo: tipoInicial } : VAZIO);
   const [erros, setErros] = useState({});
   const set = (k) => (e) => { const v = e && e.target ? e.target.value : e; setF((x) => ({ ...x, [k]: v })); setErros((x) => { const y = { ...x }; (CAMPO_ERRO[k] || [k]).forEach((c) => delete y[c]); return y; }); };
 
@@ -461,12 +462,13 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
   const dividas = data.debts || [];
   const pagamentos = data.debtPays || [];
   const negs = data.debtNegs || [];
+  const [origem, setOrigem] = useState(null); /* { tipo } quando a nova dívida vem da conferência */
   const [tela, setTela] = useState(null); /* null = lista · "nova" · { id, modo: "ver" | "editar" | "pagar" } */
   useEffect(() => { try { window.scrollTo(0, 0); } catch (e) { /* ignora */ } }, [tela]);
   const p = painel(dividas, pagamentos, { rendaCent: Math.round((rendaMes || 0) * 100), hoje: todayStr() });
   const lista = ordenar(dividas);
   const temExemplo = dividas.some((d) => d.exemplo);
-  const aberta = tela && tela !== "nova" && tela !== "plano" && tela !== "simular" ? dividas.find((d) => d.id === tela.id) : null;
+  const aberta = tela && tela !== "nova" && tela !== "plano" && tela !== "simular" && tela !== "conferir" ? dividas.find((d) => d.id === tela.id) : null;
   const modo = aberta ? tela.modo : null;
   const editando = modo === "editar" ? aberta : null;
 
@@ -492,13 +494,23 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
     const reg = tela.regId ? negs.find((r) => r.id === tela.regId) : null;
     return (
       <div className="stack">
-        <style>{dcss + ncss}</style>
+        <style>{dcss + ncss + ccss}</style>
         {modo === "negociar"
           ? <FormRegistro key={tela.regId || "novo"} divida={aberta} registro={reg} onVoltar={ver}
               onSalvar={(r) => { setData((x) => { const l = x.debtNegs || []; return { ...x, debtNegs: l.some((y) => y.id === r.id) ? l.map((y) => (y.id === r.id ? r : y)) : [...l, r] }; }); ver(); notify(reg ? "Negociação atualizada." : "Negociação registrada."); }}
               onExcluir={(r) => { setData((x) => ({ ...x, debtNegs: (x.debtNegs || []).filter((y) => y.id !== r.id) })); ver(); notify("Negociação excluída."); }} />
           : <FormAcordo key={tela.regId || "acordo"} divida={aberta} registro={reg} onVoltar={ver}
               onSalvar={(a) => { const hoje = todayStr(); setData((x) => ({ ...x, debts: x.debts.map((d) => (d.id === aberta.id ? aplicarAcordo(d, a, { hoje }) : d)), debtNegs: reg ? (x.debtNegs || []).map((y) => (y.id === reg.id ? { ...y, resposta: "aceita" } : y)) : x.debtNegs })); ver(); notify("Acordo salvo. A dívida agora segue as novas condições."); }} />}
+        <Aviso />
+      </div>
+    );
+  }
+
+  if (tela === "conferir") {
+    return (
+      <div className="stack">
+        <style>{dcss + ccss}</style>
+        <Conferencia estado={data.debtCheck} onMudar={(e) => setData((x) => ({ ...x, debtCheck: e }))} onNovaDivida={(tipo) => { setOrigem({ tipo }); setTela("nova"); }} onVoltar={() => setTela(null)} />
         <Aviso />
       </div>
     );
@@ -527,7 +539,7 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
   if (modo === "ver" || modo === "pagar") {
     return (
       <div className="stack">
-        <style>{dcss + ncss}</style>
+        <style>{dcss + ncss + ccss}</style>
         {modo === "pagar"
           ? <Pagamento key={aberta.id} divida={aberta} onSalvar={pagar} onVoltar={() => setTela({ id: aberta.id, modo: "ver" })} />
           : <Detalhe divida={aberta} pagamentos={pagamentos} onPagar={() => setTela({ id: aberta.id, modo: "pagar" })} onEditar={() => setTela({ id: aberta.id, modo: "editar" })} onDesfazer={desfazerPg} onVoltar={() => setTela(null)} />}
@@ -540,8 +552,8 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
   if (tela === "nova" || editando) {
     return (
       <div className="stack">
-        <style>{dcss + ncss}</style>
-        <Formulario key={editando ? editando.id : "nova"} divida={editando} onSalvar={salvar} onExcluir={excluir} onVoltar={() => setTela(editando ? { id: editando.id, modo: "ver" } : null)} />
+        <style>{dcss + ncss + ccss}</style>
+        <Formulario key={editando ? editando.id : "nova"} divida={editando} tipoInicial={!editando && origem ? origem.tipo : null} onSalvar={(d) => { salvar(d); if (!editando && origem) { setOrigem(null); setTela("conferir"); } }} onExcluir={excluir} onVoltar={() => { if (!editando && origem) { setOrigem(null); setTela("conferir"); } else setTela(editando ? { id: editando.id, modo: "ver" } : null); }} />
         <Aviso />
       </div>
     );
@@ -549,7 +561,7 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
 
   return (
     <div className="stack">
-      <style>{dcss + ncss}</style>
+      <style>{dcss + ncss + ccss}</style>
 
       {temExemplo && (
         <div className="banner" style={{ marginBottom: 0 }}>
@@ -591,6 +603,8 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
           </div>
         </>
       )}
+
+      <ResumoDaConferencia estado={data.debtCheck} onAbrir={() => setTela("conferir")} />
 
       <Aviso />
     </div>
