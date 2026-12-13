@@ -7,6 +7,7 @@ import { GroupsSection } from "./groups.jsx";
 import { FeedbackButton } from "./feedback.jsx";
 import { DividasSection } from "./dividas/Dividas.jsx";
 import { Portao } from "./Portao.jsx";
+import { parcelasPrevistas, sugerirDivisao, registrar as registrarPagamento, desfazer as desfazerPagamento, pularMes as pularMesDaDivida, CATEGORIA as CAT_DIVIDAS } from "./dividas/motor/pagamentos.mjs";
 import { criarSincronia } from "./cofre/sincronia.mjs";
 import { nuvemDoCofre, cacheDoCofre } from "./cofre/navegador.js";
 
@@ -39,6 +40,7 @@ const CATS = {
     { id: "compras", emoji: "🛍️", name: "Compras" },
     { id: "assinaturas", emoji: "📱", name: "Assinaturas" },
     { id: "viagem", emoji: "✈️", name: "Viagem" },
+    { id: "dividas", emoji: "⚖️", name: "Dívidas" },
     { id: "outros-g", emoji: "📦", name: "Outros gastos" },
   ],
 };
@@ -93,7 +95,7 @@ const ESTADOS = {
   erro: { txt: "Não foi possível ler os dados da nuvem", cls: "bad" },
 };
 
-const completar = (d) => ({ ...EMPTY, ...(d || {}), tx: (d && d.tx) || [], rec: (d && d.rec) || [], cards: (d && d.cards) || [], purchases: (d && d.purchases) || [], debts: (d && d.debts) || [] });
+const completar = (d) => ({ ...EMPTY, ...(d || {}), tx: (d && d.tx) || [], rec: (d && d.rec) || [], cards: (d && d.cards) || [], purchases: (d && d.purchases) || [], debts: (d && d.debts) || [], debtPays: (d && d.debtPays) || [] });
 
 /* Dados que este aparelho guardava antes de existir login (sem proteção). */
 function dadosAntigosDoAparelho() {
@@ -195,7 +197,7 @@ function makeSample() {
   return { tx, rec, cards, purchases, goal: 1000, sample: true };
 }
 
-const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], goal: 1000, sample: false };
+const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], goal: 1000, sample: false };
 
 /* ---------- Contas previstas e repetições ---------- */
 const daysIn = (m) => new Date(yearOf(m), monthIdx(m) + 1, 0).getDate();
@@ -227,6 +229,16 @@ function virtualOccurrences(rules, tx, fromM, toM) {
   return out;
 }
 
+/* Parcelas das dívidas (aba Dívidas) como contas a pagar ainda não pagas. */
+function debtBills(data, fromM, toM) {
+  return parcelasPrevistas(data.debts, data.debtPays, fromM, toM).map((p) => ({
+    id: `d-${p.dividaId}-${p.mes}`, virtual: true, debtId: p.dividaId, debtMonth: p.mes, type: "gasto",
+    desc: `Dívida: ${p.credor}`, amount: p.valorCent / 100, cat: CAT_DIVIDAS, date: p.data, status: "previsto",
+  }));
+}
+/* Tudo o que está previsto sem ser um lançamento: contas que se repetem e parcelas de dívidas. */
+const pendingVirtual = (data, fromM, toM) => [...virtualOccurrences(data.rec, data.tx, fromM, toM), ...debtBills(data, fromM, toM)];
+
 function dueLabel(date) {
   const t = todayStr();
   if (date < t) return { cls: "late", txt: `Atrasada desde ${fmtDate(date).slice(0, 5)}` };
@@ -237,7 +249,7 @@ function dueLabel(date) {
 
 /* ---------- Estatísticas ---------- */
 function monthStats(data, inst, m) {
-  const all = [...data.tx.filter((t) => t.date.slice(0, 7) === m), ...virtualOccurrences(data.rec, data.tx, m, m)];
+  const all = [...data.tx.filter((t) => t.date.slice(0, 7) === m), ...pendingVirtual(data, m, m)];
   const tx = all.filter(isPaid);
   const pend = all.filter((t) => !isPaid(t));
   const parcelas = inst.filter((i) => i.month === m);
@@ -252,15 +264,27 @@ function monthStats(data, inst, m) {
 
 /* Ações sobre contas previstas, compartilhadas por Visão Geral, Lançar e Histórico. */
 function billActions(setData) {
+  /* parcela de dívida: vira um pagamento (juros primeiro, o resto abate o saldo) */
+  const payDebt = (item, amount) => {
+    const ids = { id: uid(), txId: uid(), hoje: todayStr() };
+    setData((d) => {
+      const divida = (d.debts || []).find((x) => x.id === item.debtId);
+      if (!divida) return d;
+      const valorCent = Math.round(amount * 100);
+      let { jurosCent, principalCent } = sugerirDivisao(divida, valorCent);
+      if (principalCent > divida.saldoCent) { principalCent = divida.saldoCent; jurosCent = valorCent - principalCent; }
+      return registrarPagamento(d, divida.id, { valorCent, jurosCent, data: ids.hoje, mesRef: item.debtMonth }, ids);
+    });
+  };
   return {
-    pay: (item, amount) => setData((d) => (item.virtual
+    pay: (item, amount) => (item.debtId ? payDebt(item, amount) : setData((d) => (item.virtual
       ? { ...d, tx: [...d.tx, { id: uid(), type: item.type, desc: item.desc, amount, cat: item.cat, date: item.date, status: "pago", paidDate: todayStr(), recurId: item.recurId, recurMonth: item.recurMonth }] }
-      : { ...d, tx: d.tx.map((t) => (t.id === item.id ? { ...t, amount, status: "pago", paidDate: todayStr() } : t)) })),
-    skip: (item) => setData((d) => ({ ...d, rec: (d.rec || []).map((r) => (r.id === item.recurId ? { ...r, skipped: [...(r.skipped || []), item.recurMonth] } : r)) })),
-    undo: (t) => setData((d) => (t.recurId
+      : { ...d, tx: d.tx.map((t) => (t.id === item.id ? { ...t, amount, status: "pago", paidDate: todayStr() } : t)) }))),
+    skip: (item) => setData((d) => (item.debtId ? pularMesDaDivida(d, item.debtId, item.debtMonth) : { ...d, rec: (d.rec || []).map((r) => (r.id === item.recurId ? { ...r, skipped: [...(r.skipped || []), item.recurMonth] } : r)) })),
+    undo: (t) => setData((d) => (t.debtPayId ? desfazerPagamento(d, t.debtPayId) : t.recurId
       ? { ...d, tx: d.tx.filter((x) => x.id !== t.id) }
       : { ...d, tx: d.tx.map((x) => (x.id === t.id ? { ...x, status: "previsto", paidDate: undefined } : x)) })),
-    remove: (t) => setData((d) => ({ ...d, tx: d.tx.filter((x) => x.id !== t.id) })),
+    remove: (t) => setData((d) => (t.debtPayId ? desfazerPagamento(d, t.debtPayId) : { ...d, tx: d.tx.filter((x) => x.id !== t.id) })),
   };
 }
 
@@ -317,6 +341,10 @@ button{cursor:pointer}
 .nav svg{flex:none}
 .side-foot{margin-top:auto;font-size:12px;color:var(--muted);padding:12px;border-radius:12px;background:var(--green-tint);border:1px solid var(--green-soft)}
 .side-foot b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px}
+.side-foot .feito{display:block;margin-top:8px;padding-top:8px;border-top:1px solid var(--green-soft)}
+.side-foot .feito b{display:inline;font-size:12px;margin:0}
+.conta-por{flex-basis:100%;text-align:center;margin-top:4px}
+.conta-por b{color:var(--ink-2)}
 
 .main{margin-left:236px;padding-block:28px 96px;padding-left:max(32px, env(safe-area-inset-left,0px));padding-right:max(32px, env(safe-area-inset-right,0px));max-width:1440px}
 .top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:24px}
@@ -774,7 +802,7 @@ function Overview({ data, setData, inst, sel, go }) {
   const limit = addDays(today, 30);
   const upcoming = [
     ...data.tx.filter((t) => t.status === "previsto"),
-    ...virtualOccurrences(data.rec, data.tx, addM(ym(new Date()), -12), limit.slice(0, 7)),
+    ...pendingVirtual(data, addM(ym(new Date()), -12), limit.slice(0, 7)),
   ].filter((t) => t.date <= limit).sort((a, b) => (a.date < b.date ? -1 : 1));
   const lateCount = upcoming.filter((t) => t.date < today).length;
   const upPay = sum(upcoming.filter((t) => t.type === "gasto"));
@@ -1248,7 +1276,7 @@ function History({ data, setData, inst, sel, notify }) {
     .sort((a, b) => (!isPaid(a) !== !isPaid(b) ? (isPaid(a) ? 1 : -1) : isPaid(a) ? (a.date < b.date ? 1 : -1) : (a.date < b.date ? -1 : 1)));
   const parcelas = [...st.parcelas].sort((a, b) => (a.date < b.date ? 1 : -1));
 
-  const delTx = (id) => { setData((d) => ({ ...d, tx: d.tx.filter((t) => t.id !== id) })); notify("Lançamento excluído"); };
+  const delTx = (id) => { setData((d) => { const t = d.tx.find((x) => x.id === id); return t && t.debtPayId ? desfazerPagamento(d, t.debtPayId) : { ...d, tx: d.tx.filter((x) => x.id !== id) }; }); notify("Lançamento excluído"); };
   const delPurchase = (pid) => { setData((d) => ({ ...d, purchases: d.purchases.filter((p) => p.id !== pid) })); notify("Compra e parcelas excluídas"); };
 
   const byCard = data.cards.map((c) => ({ c, v: sum(st.parcelas.filter((p) => p.cardId === c.id)) })).filter((x) => x.v > 0);
@@ -1282,6 +1310,8 @@ function History({ data, setData, inst, sel, notify }) {
                     {t.virtual ? <ConfirmX label="Pular" confirmLabel="Pular este mês?" onConfirm={() => { acts.skip(t); notify("Mês pulado"); }} />
                       : <ConfirmX onConfirm={() => delTx(t.id)} />}
                   </div>
+                ) : t.debtPayId ? (
+                  <ConfirmX label="Desfazer" confirmLabel="Desfazer o pagamento da dívida?" onConfirm={() => { acts.undo(t); notify("Pagamento desfeito. O saldo da dívida voltou."); }} />
                 ) : t.recurId ? (
                   <ConfirmX label="Desfazer" confirmLabel="Voltar para previsto?" onConfirm={() => { acts.undo(t); notify("Voltou para previsto"); }} />
                 ) : (
@@ -1443,6 +1473,7 @@ function ContaBar({ conta, nuvem }) {
       <span className={`conta-st ${e.cls}`} role="status"><span className="dot" />{e.txt}</span>
       <span className="conta-em">{conta.email}</span>
       <button className={`btn ghost${confirma ? " warn" : ""}`} onClick={sair}>{confirma ? "Sair mesmo assim (o que falta sobe no próximo acesso)" : "Sair"}</button>
+      <span className="conta-por">Saldo Verde é um app da <b>Auraxis</b></span>
     </div>
   );
 }
@@ -1529,6 +1560,7 @@ function AppLogado({ conta }) {
         <div className="side-foot">
           <b>Seus dados, só seus</b>
           Tudo é embaralhado neste aparelho antes de ir para a nuvem. Só você consegue ler.
+          <span className="feito">Um app da <b>Auraxis</b></span>
         </div>
       </aside>
 
@@ -1551,7 +1583,7 @@ function AppLogado({ conta }) {
             <p>📝 Você está vendo <b>dados de exemplo</b> para explorar o app. Quando quiser, apague tudo e comece com seus próprios lançamentos.</p>
             <div className="btns">
               <button className={`btn sm${confirmClear ? " danger" : ""}`}
-                onClick={() => { if (confirmClear) { setData((d) => ({ ...EMPTY, debts: (d.debts || []).filter((x) => !x.exemplo) })); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
+                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)) }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
                 {confirmClear ? "Confirmar: apagar exemplos" : "Começar do zero"}
               </button>
               <button className="btn ghost" onClick={() => setData((d) => ({ ...d, sample: false }))}>Manter e ocultar aviso</button>

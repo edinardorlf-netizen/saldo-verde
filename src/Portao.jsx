@@ -73,6 +73,7 @@ function Moldura({ children }) {
         <Marca />
         {children}
         <p className="pt-foot">Seus dados são embaralhados neste aparelho antes de irem para a nuvem. Só você consegue ler.</p>
+        <p className="pt-foot">Um app da <b>Auraxis</b></p>
       </div>
     </div>
   );

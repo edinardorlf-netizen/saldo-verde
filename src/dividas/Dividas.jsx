@@ -1,15 +1,16 @@
 import React, { useState, useEffect } from "react";
-import { Icon, ConfirmX, uid, todayStr, fmtDate } from "../shared.jsx";
+import { Icon, ConfirmX, HBar, uid, todayStr, fmtDate } from "../shared.jsx";
 import { lerCentavos, lerTaxa, formatarCentavos as reais, centavosParaCampo, formatarTaxa, taxaParaCampo, porTaxa } from "./motor/dinheiro.mjs";
 import {
   TIPOS, FORMAS, SITUACOES, tipoDe, formaDe, situacaoDe,
   validarDivida, normalizarDivida, ativa, jurosDoMes, custoMensal, resumo, ordenar, dividasDeExemplo,
 } from "./motor/dividas.mjs";
+import { sugerirDivisao, validarPagamento, historico, totaisPagos, progresso, registrar, desfazer, excluirDividas } from "./motor/pagamentos.mjs";
 
 /* ============================================================
    Sair das Dívidas — telas
    Os cálculos ficam em ./motor (funções puras, com testes).
-   Os dados ficam só neste aparelho, junto do controle pessoal.
+   Os dados ficam junto do controle pessoal (data.debts e data.debtPays).
    ============================================================ */
 
 const dcss = `
@@ -42,6 +43,12 @@ textarea{font:inherit;color:inherit}
 .dv-head{display:flex;align-items:center;gap:10px;margin-bottom:16px}
 .dv-head h2{margin:0;font-size:17px;font-weight:700;flex:1}
 .dv-back{border:0;background:var(--line-2);width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:var(--ink-2)}
+.dv-pg{display:flex;align-items:center;gap:10px;padding:11px 0;border-top:1px solid var(--line-2)}
+.dv-pg:first-child{border-top:0}
+.dv-pg-main{flex:1;min-width:0}
+.dv-pg-main b{display:block;font-variant-numeric:tabular-nums}
+.dv-pg-main span{display:block;font-size:12.5px;color:var(--muted)}
+.dv-prog{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin:14px 0 6px}
 @media (max-width:560px){.dv-total{font-size:26px}}
 `;
 
@@ -216,6 +223,127 @@ function Formulario({ divida, onSalvar, onExcluir, onVoltar }) {
   );
 }
 
+/* ---------- Registrar pagamento ---------- */
+function Pagamento({ divida, onSalvar, onVoltar }) {
+  const sugestaoInicial = custoMensal(divida);
+  const [valor, setValor] = useState(sugestaoInicial > 0 ? centavosParaCampo(sugestaoInicial) : "");
+  const [juros, setJuros] = useState(null); /* null = o app sugere */
+  const [data, setData] = useState(todayStr());
+  const [erros, setErros] = useState({});
+
+  const valorCent = lerCentavos(valor);
+  const temValor = Number.isFinite(valorCent) && valorCent > 0;
+  const sug = sugerirDivisao(divida, temValor ? valorCent : 0);
+  const jurosCent = juros === null ? sug.jurosCent : (juros.trim() === "" ? 0 : lerCentavos(juros));
+  const principalCent = temValor && Number.isFinite(jurosCent) ? valorCent - jurosCent : 0;
+  const saldoDepois = divida.saldoCent - principalCent;
+  const contaOk = temValor && Number.isFinite(jurosCent) && jurosCent >= 0 && principalCent >= 0 && saldoDepois >= 0;
+
+  const salvar = (e) => {
+    e.preventDefault();
+    const p = { valorCent, jurosCent, data };
+    const er = validarPagamento(divida, p, todayStr());
+    if (Object.keys(er).length) return setErros(er);
+    onSalvar(p);
+  };
+  const Erro = ({ k }) => (erros[k] ? <p className="err" role="alert">{erros[k]}</p> : null);
+
+  return (
+    <form className="card form" onSubmit={salvar} noValidate>
+      <div className="dv-head">
+        <button type="button" className="dv-back" onClick={onVoltar} aria-label="Voltar"><Icon name="left" size={18} /></button>
+        <h2>Pagamento para {divida.credor}</h2>
+      </div>
+      <p className="hint" style={{ marginTop: -8 }}>Você deve hoje <b className="num">{reais(divida.saldoCent)}</b>{jurosDoMes(divida) > 0 ? <> · juros do mês: <b className="num">{reais(jurosDoMes(divida))}</b></> : null}</p>
+
+      <div className="fgrid">
+        <div className="field">
+          <label htmlFor="pg-valor">Quanto você pagou (R$)</label>
+          <input id="pg-valor" className="input num" inputMode="decimal" value={valor} onChange={(e) => { setValor(e.target.value); setErros({}); }} placeholder="0,00" autoComplete="off" autoFocus />
+          <Erro k="valorCent" />
+        </div>
+        <div className="field">
+          <label htmlFor="pg-data">Data do pagamento</label>
+          <input id="pg-data" type="date" className="input" value={data} max={todayStr()} onChange={(e) => { setData(e.target.value); setErros({}); }} />
+          <Erro k="data" />
+        </div>
+      </div>
+
+      <div className="field">
+        <label htmlFor="pg-juros">Quanto disso foi de juros (R$)</label>
+        <input id="pg-juros" className="input num" inputMode="decimal" value={juros === null ? (temValor ? centavosParaCampo(sug.jurosCent) : "") : juros} onChange={(e) => { setJuros(e.target.value); setErros({}); }} placeholder="0,00" autoComplete="off" />
+        <p className="hint">O app sugere pagar primeiro os juros do mês. Altere se o combinado foi diferente. Só o que não é juros diminui a dívida.</p>
+        <Erro k="jurosCent" />
+      </div>
+
+      {contaOk && (
+        <div className="dv-calc">
+          Juros: <b className="num">{reais(jurosCent)}</b> · Abate da dívida: <b className="num">{reais(principalCent)}</b><br />
+          {saldoDepois === 0 ? <b>Com este pagamento a dívida fica quitada. 🎉</b> : <>Depois deste pagamento você fica devendo <b className="num">{reais(saldoDepois)}</b>.</>}
+          {principalCent === 0 && saldoDepois > 0 && <><br />Este pagamento cobre só juros: o valor da dívida não diminui.</>}
+        </div>
+      )}
+
+      <button type="submit" className="btn">Registrar pagamento</button>
+      <p className="hint">O pagamento também entra como gasto do mês no seu controle.</p>
+    </form>
+  );
+}
+
+/* ---------- Detalhe da dívida: saldo, progresso e histórico ---------- */
+function Detalhe({ divida, pagamentos, onPagar, onEditar, onDesfazer, onVoltar }) {
+  const hist = historico(pagamentos, divida.id);
+  const t = totaisPagos(pagamentos, divida.id);
+  const pct = progresso(divida);
+  const sit = situacaoDe(divida.situacao);
+  return (
+    <>
+      <div className="card">
+        <div className="dv-head">
+          <button type="button" className="dv-back" onClick={onVoltar} aria-label="Voltar"><Icon name="left" size={18} /></button>
+          <h2>{tipoDe(divida.tipo).emoji} {divida.credor}</h2>
+        </div>
+        <div className="dv-total num">{reais(divida.saldoCent)}</div>
+        <p className="hint">{linhaDeDetalhe(divida)}</p>
+        <span className="dv-tags">
+          <i className={`dv-tag ${sit.cor}`} style={{ fontStyle: "normal" }}>{sit.nome}</i>
+          {divida.titular === "outro" && <i className="dv-tag outro" style={{ fontStyle: "normal" }}>Em nome de {divida.titularNome}</i>}
+        </span>
+        <div className="dv-prog"><span>{pct}% do valor já abatido</span><span className="num">de {reais(Math.max(divida.saldoInicialCent || 0, divida.saldoCent))}</span></div>
+        <HBar pct={pct} color="#0E9F5A" />
+        <div className="dv-facts">
+          <div className="dv-fact"><span>Abatido da dívida</span><b>{reais(t.principalCent)}</b></div>
+          <div className="dv-fact"><span>Pago só de juros</span><b>{reais(t.jurosCent)}</b></div>
+          <div className="dv-fact"><span>Total pago</span><b>{reais(t.totalCent)}</b></div>
+        </div>
+        <div className="dv-acts" style={{ marginTop: 16 }}>
+          {ativa(divida) && <button className="btn" onClick={onPagar}>Registrar pagamento</button>}
+          <button className="btn ghost" style={{ height: 44 }} onClick={onEditar}>Editar dívida</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-h"><h2>Pagamentos</h2><small>{t.quantidade ? `${t.quantidade} ${t.quantidade === 1 ? "registrado" : "registrados"}` : ""}</small></div>
+        {hist.length === 0 ? (
+          <div className="empty"><b>Nenhum pagamento registrado</b>Cada pagamento aparece aqui, separando o que foi juros do que abateu a dívida.</div>
+        ) : (
+          <div>
+            {hist.map((p) => (
+              <div className="dv-pg" key={p.id}>
+                <div className="dv-pg-main">
+                  <b>{reais(p.valorCent)}</b>
+                  <span>{fmtDate(p.data)} · juros {reais(p.jurosCent)} · abateu {reais(p.principalCent)}</span>
+                </div>
+                <ConfirmX label="Desfazer" confirmLabel="Desfazer pagamento?" onConfirm={() => onDesfazer(p)} />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
 /* ---------- Lista ---------- */
 function Linha({ d, onAbrir }) {
   const sit = situacaoDe(d.situacao);
@@ -238,26 +366,49 @@ function Linha({ d, onAbrir }) {
 
 export function DividasSection({ data, setData, notify }) {
   const dividas = data.debts || [];
-  const [tela, setTela] = useState(null); /* null = lista · "nova" · id da dívida em edição */
+  const pagamentos = data.debtPays || [];
+  const [tela, setTela] = useState(null); /* null = lista · "nova" · { id, modo: "ver" | "editar" | "pagar" } */
   useEffect(() => { try { window.scrollTo(0, 0); } catch (e) { /* ignora */ } }, [tela]);
   const r = resumo(dividas);
   const lista = ordenar(dividas);
   const temExemplo = dividas.some((d) => d.exemplo);
-  const editando = tela && tela !== "nova" ? dividas.find((d) => d.id === tela) : null;
+  const aberta = tela && tela !== "nova" ? dividas.find((d) => d.id === tela.id) : null;
+  const modo = aberta ? tela.modo : null;
+  const editando = modo === "editar" ? aberta : null;
 
   const gravar = (fn) => setData((d) => ({ ...d, debts: fn(d.debts || []) }));
   const salvar = (nova) => {
     gravar((l) => (l.some((x) => x.id === nova.id) ? l.map((x) => (x.id === nova.id ? nova : x)) : [...l, nova]));
-    setTela(null);
+    setTela(editando ? { id: nova.id, modo: "ver" } : null);
     notify(editando ? "Dívida atualizada." : "Dívida cadastrada.");
   };
-  const excluir = (d) => { gravar((l) => l.filter((x) => x.id !== d.id)); setTela(null); notify("Dívida excluída."); };
+  const excluir = (d) => { setData((x) => excluirDividas(x, [d.id])); setTela(null); notify("Dívida excluída."); };
+  const pagar = (p) => {
+    const ids = { id: uid(), txId: uid(), hoje: todayStr() };
+    const quita = p.valorCent - p.jurosCent >= aberta.saldoCent;
+    setData((x) => registrar(x, aberta.id, p, ids));
+    setTela({ id: aberta.id, modo: "ver" });
+    notify(quita ? "Dívida quitada! 🎉" : "Pagamento registrado.");
+  };
+  const desfazerPg = (p) => { setData((x) => desfazer(x, p.id)); notify("Pagamento desfeito."); };
+
+  if (modo === "ver" || modo === "pagar") {
+    return (
+      <div className="stack">
+        <style>{dcss}</style>
+        {modo === "pagar"
+          ? <Pagamento key={aberta.id} divida={aberta} onSalvar={pagar} onVoltar={() => setTela({ id: aberta.id, modo: "ver" })} />
+          : <Detalhe divida={aberta} pagamentos={pagamentos} onPagar={() => setTela({ id: aberta.id, modo: "pagar" })} onEditar={() => setTela({ id: aberta.id, modo: "editar" })} onDesfazer={desfazerPg} onVoltar={() => setTela(null)} />}
+        <Aviso />
+      </div>
+    );
+  }
 
   if (tela === "nova" || editando) {
     return (
       <div className="stack">
         <style>{dcss}</style>
-        <Formulario key={tela} divida={editando} onSalvar={salvar} onExcluir={excluir} onVoltar={() => setTela(null)} />
+        <Formulario key={editando ? editando.id : "nova"} divida={editando} onSalvar={salvar} onExcluir={excluir} onVoltar={() => setTela(editando ? { id: editando.id, modo: "ver" } : null)} />
         <Aviso />
       </div>
     );
@@ -271,7 +422,7 @@ export function DividasSection({ data, setData, notify }) {
         <div className="banner" style={{ marginBottom: 0 }}>
           <p>📝 Há <b>dívidas de exemplo</b> na lista (Credor A, Credor B…). Apague quando for cadastrar as suas.</p>
           <div className="btns">
-            <button className="btn sm" onClick={() => { gravar((l) => l.filter((x) => !x.exemplo)); notify("Exemplos apagados."); }}>Apagar exemplos</button>
+            <button className="btn sm" onClick={() => { setData((x) => excluirDividas(x, (x.debts || []).filter((d) => d.exemplo).map((d) => d.id))); notify("Exemplos apagados."); }}>Apagar exemplos</button>
           </div>
         </div>
       )}
@@ -306,9 +457,9 @@ export function DividasSection({ data, setData, notify }) {
               <button className="btn sm" onClick={() => setTela("nova")}>+ Nova dívida</button>
             </div>
             <div className="list">
-              {lista.map((d) => <Linha key={d.id} d={d} onAbrir={(x) => setTela(x.id)} />)}
+              {lista.map((d) => <Linha key={d.id} d={d} onAbrir={(x) => setTela({ id: x.id, modo: "ver" })} />)}
             </div>
-            <p className="hint" style={{ marginTop: 12 }}>Toque em uma dívida para ver ou alterar os dados.</p>
+            <p className="hint" style={{ marginTop: 12 }}>Toque em uma dívida para registrar um pagamento, ver o histórico ou alterar os dados.</p>
           </div>
         </>
       )}

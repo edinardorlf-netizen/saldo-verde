@@ -4,7 +4,8 @@
    Uma dívida:
      id, credor, tipo, saldoCent, saldoInicialCent, taxaMes,
      forma, parcelaCent, diaVenc, situacao, titular, titularNome,
-     obs, inicio (AAAA-MM-DD), criadoEm (AAAA-MM-DD), exemplo
+     obs, inicio (AAAA-MM-DD), criadoEm (AAAA-MM-DD), exemplo,
+     pulados (meses AAAA-MM em que a parcela não será cobrada)
    Valores em centavos; taxaMes em centésimos de ponto percentual.
    Funções puras: quem chama informa a data de hoje e o id.
    ===================================================================== */
@@ -111,6 +112,7 @@ export function normalizarDivida(d, { id, hoje, anterior } = {}) {
     inicio: dataValida(d.inicio) ? d.inicio : "",
     criadoEm: (anterior && anterior.criadoEm) || d.criadoEm || hoje || "",
     exemplo: !!((anterior && anterior.exemplo) || d.exemplo),
+    pulados: Array.isArray((anterior || d).pulados) ? (anterior || d).pulados.filter((m) => /^\d{4}-\d{2}$/.test(m)) : [],
   };
 }
 
