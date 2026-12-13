@@ -28,6 +28,7 @@ import {
   collection, doc, getDoc, getDocs, query, where, writeBatch, runTransaction, onSnapshot, arrayUnion, arrayRemove,
   connectFirestoreEmulator,
 } from "firebase/firestore";
+import { gerarChaveGrupo, chaveValida, importarChaveGrupo, fechar, abrir, estaCifrado, temSensivel, SENSIVEIS } from "../cofre/grupos.mjs";
 import { getMessaging, getToken, deleteToken, isSupported as pushSuportado } from "firebase/messaging";
 
 const cfg = (typeof window !== "undefined" && window.SALDO_VERDE_CONFIG && window.SALDO_VERDE_CONFIG.firebase) || null;
@@ -140,16 +141,72 @@ const authApi = {
   async signOut() { try { await signOut(auth); } catch (e) { /* ignora */ } return ok({}); },
 };
 
+/* ---------- chaves dos grupos (cifragem no aparelho) ----------
+   As chaves vêm do cofre pessoal (App.jsx chama chavesGrupo.definir) e nunca vão para o servidor.
+   Grupo sem chave aqui e com dados cifrados aparece como "trancado". Ver src/cofre/grupos.mjs. */
+const textos = new Map();   // gid → chave em texto
+const prontas = new Map();  // gid → CryptoKey
+let aoGuardar = null;
+export const chavesGrupo = {
+  /* a lista do cofre é a verdade: chaves de outra conta ou de grupos que a pessoa deixou saem da memória */
+  definir(lista) {
+    const validas = (lista || []).filter((x) => x && chaveValida(x.k));
+    const ids = new Set(validas.map((x) => x.id));
+    for (const id of [...textos.keys()]) if (!ids.has(id)) { textos.delete(id); prontas.delete(id); }
+    for (const x of validas) if (textos.get(x.id) !== x.k) { textos.set(x.id, x.k); prontas.delete(x.id); }
+  },
+  aoGuardar(fn) { aoGuardar = fn; },
+  texto: (gid) => textos.get(gid) || "",
+  tem: (gid) => textos.has(gid),
+};
+function guardarChave(gid, txt) {
+  if (!chaveValida(txt) || textos.get(gid) === txt) return;
+  textos.set(gid, txt); prontas.delete(gid);
+  if (aoGuardar) aoGuardar(gid, txt);
+}
+/* saiu do grupo ou apagou: a chave sai do aparelho e do cofre */
+function esquecerChave(gid) {
+  if (!textos.has(gid)) return;
+  textos.delete(gid); prontas.delete(gid);
+  if (aoGuardar) aoGuardar(gid, null);
+}
+async function chaveDe(gid, txt) {
+  const t = txt || textos.get(gid);
+  if (!t) return null;
+  if (txt) return importarChaveGrupo(txt);
+  if (!prontas.has(gid)) prontas.set(gid, await importarChaveGrupo(t));
+  return prontas.get(gid);
+}
+const gidDe = (tabela, d) => (tabela === "groups" ? d.id : d.group_id);
+const TRANCADO = { name: "Grupo protegido", emoji: "🔒", locked: true };
+/* Documento da nuvem → legível. Cifrado e sem chave (ou chave errada): grupo vira "trancado", o resto some da lista. */
+async function abrirDoc(tabela, d) {
+  if (!estaCifrado(d)) return d;
+  try {
+    const k = await chaveDe(gidDe(tabela, d));
+    if (k) return await abrir(tabela, d, k, gidDe(tabela, d));
+  } catch (e) { /* chave que não é deste grupo */ }
+  if (tabela !== "groups") return null;
+  const { c, ...resto } = d;
+  return { ...resto, ...TRANCADO };
+}
+const abrirTodos = async (tabela, lista) => (await Promise.all(lista.map((d) => abrirDoc(tabela, d)))).filter(Boolean);
+/* Como o documento vai para a nuvem: cifrado se o grupo tem chave; igual a antes nos grupos antigos. */
+async function paraNuvem(tabela, gid, d) {
+  const k = SENSIVEIS[tabela] ? await chaveDe(gid) : null;
+  return k ? fechar(tabela, d, k, gid) : d;
+}
+
 /* ---------- leitura ---------- */
 async function meusGrupos() {
   const uid = uidAtual();
   if (!uid) return [];
   const s = await getDocs(query(collection(db, "groups"), where("memberUids", "array-contains", uid)));
-  return s.docs.map(comId);
+  return abrirTodos("groups", s.docs.map(comId));
 }
 async function doGrupo(col, gid) {
   const s = await getDocs(query(collection(db, col), where("group_id", "==", gid)));
-  return s.docs.map(comId);
+  return abrirTodos(col, s.docs.map(comId));
 }
 async function deTodosMeusGrupos(col, grupos) {
   const gs = grupos || (await meusGrupos());
@@ -177,7 +234,7 @@ async function buscar(tabela, filtros, select) {
   if (tabela === "groups") {
     if (fId) {
       const s = await getDoc(doc(db, "groups", fId[1]));
-      return s.exists() ? [comId(s)] : [];
+      return s.exists() ? abrirTodos("groups", [comId(s)]) : [];
     }
     const gs = await meusGrupos();
     if (/members\(/.test(select || "")) {
@@ -188,7 +245,7 @@ async function buscar(tabela, filtros, select) {
   }
   if (fId) {
     const s = await getDoc(doc(db, tabela, fId[1]));
-    return s.exists() ? [comId(s)] : [];
+    return s.exists() ? abrirTodos(tabela, [comId(s)]) : [];
   }
   return fG ? doGrupo(tabela, fG[1]) : deTodosMeusGrupos(tabela);
 }
@@ -201,9 +258,16 @@ async function atualizarConvite(gid, batch) {
   const g = await getDoc(doc(db, "groups", gid));
   if (!g.exists()) return;
   const ms = ordenar(await doGrupo("members", gid), [["created_at", true]]);
-  const open = ms.filter((m) => !m.user_id && !m.is_child).map((m) => ({ id: m.id, name: m.name }));
+  const livres = ms.filter((m) => !m.user_id && !m.is_child);
   const ref = doc(db, "invites", g.data().invite_code);
-  if (batch) batch.update(ref, { open }); else { const b = writeBatch(db); b.update(ref, { open }); await b.commit(); }
+  const k = await chaveDe(gid);
+  let patch = { open: livres.map((m) => ({ id: m.id, name: m.name })) };
+  if (k) { // grupo protegido: os nomes vão cifrados; em claro ficam só os ids
+    const gr = await abrir("groups", comId(g), k, gid);
+    const f = await fechar("invites", { name: gr.name, emoji: gr.emoji, nomes: Object.fromEntries(livres.map((m) => [m.id, m.name])) }, k, gid);
+    patch = { open: livres.map((m) => ({ id: m.id })), c: f.c };
+  }
+  if (batch) batch.update(ref, patch); else { const b = writeBatch(db); b.update(ref, patch); await b.commit(); }
 }
 
 async function inserir(tabela, linhas) {
@@ -217,7 +281,7 @@ async function inserir(tabela, linhas) {
     if (tabela === "settlements") d = { note: null, created_by: uid, ...d };
     if (tabela === "recurring") d = { for_member: null, split_weights: {}, months: null, end_month: null, skipped: [], created_by: uid, ...d };
     if (tabela === "feedback") d = { ...d, user_id: uid || null };
-    b.set(doc(db, tabela, id), d);
+    b.set(doc(db, tabela, id), await paraNuvem(tabela, d.group_id, d));
     criadas.push({ id, ...d });
   }
   await b.commit();
@@ -232,7 +296,7 @@ async function atualizar(tabela, id, patch) {
     if (!atual.exists()) throw { message: "Pessoa não encontrada" };
     const m = atual.data();
     const b = writeBatch(db);
-    b.update(ref, patch);
+    b.update(ref, await patchParaNuvem(tabela, m.group_id, comId(atual), patch));
     if (m.user_id && patch.role && patch.role !== m.role) {
       b.update(doc(db, "memberships", `${m.group_id}_${m.user_id}`), { role: patch.role });
     }
@@ -241,12 +305,31 @@ async function atualizar(tabela, id, patch) {
     return;
   }
   const b = writeBatch(db);
-  b.update(ref, patch);
-  if (tabela === "groups" && patch.name) {
+  let cifrado = false;
+  if (SENSIVEIS[tabela] && temSensivel(tabela, patch)) {
+    const s = await getDoc(ref);
+    if (s.exists() && estaCifrado(s.data())) { cifrado = true; b.update(ref, await patchParaNuvem(tabela, gidDe(tabela, comId(s)), comId(s), patch)); }
+  }
+  if (!cifrado) b.update(ref, patch);
+  if (tabela === "groups" && patch.name && !cifrado) {
     const g = await getDoc(ref);
     if (g.exists()) b.update(doc(db, "invites", g.data().invite_code), { name: patch.name });
   }
   await b.commit();
+  if (tabela === "groups" && patch.name && cifrado) await atualizarConvite(id);
+}
+
+/* Alteração parcial de um documento cifrado: abre, aplica a mudança e fecha de novo.
+   Devolve o que mandar para a nuvem (campos legíveis alterados + pacote novo). Grupo antigo: a própria alteração. */
+async function patchParaNuvem(tabela, gid, atual, patch) {
+  if (!estaCifrado(atual) || !temSensivel(tabela, patch)) return patch;
+  const k = await chaveDe(gid);
+  if (!k) throw { message: "grupo trancado" };
+  const { id, ...aberto } = await abrir(tabela, atual, k, gid);
+  const f = await fechar(tabela, { ...aberto, ...patch }, k, gid);
+  const saida = { c: f.c };
+  for (const campo of Object.keys(patch)) if (campo in f) saida[campo] = f[campo];
+  return saida;
 }
 
 async function apagar(tabela, id) {
@@ -272,14 +355,19 @@ async function apagar(tabela, id) {
   if (tabela === "groups") {
     const g = await getDoc(ref);
     if (!g.exists()) return;
-    // Apaga tudo do grupo; o grupo e o convite por último.
-    const filhos = await Promise.all(["expenses", "settlements", "recurring"].map((c) => doGrupo(c, id)));
+    // Apaga tudo do grupo; o grupo e o convite por último. (Lista crua: apaga mesmo sem a chave do grupo.)
+    const cru = async (c) => (await getDocs(query(collection(db, c), where("group_id", "==", id)))).docs.map(comId);
+    const filhos = await Promise.all(["expenses", "settlements", "recurring"].map(cru));
     const refs = [];
     ["expenses", "settlements", "recurring"].forEach((c, i) => filhos[i].forEach((x) => refs.push(doc(db, c, x.id))));
     for (let i = 0; i < refs.length; i += 400) {
       const b = writeBatch(db); refs.slice(i, i + 400).forEach((r) => b.delete(r)); await b.commit();
     }
-    const ms = await doGrupo("members", id);
+    const ms = await cru("members");
+    /* as regras não deixam o admin apagar o próprio cadastro enquanto ele tem login;
+       primeiro ele libera o nome (como em "sair do grupo"), depois apaga tudo */
+    const meu = ms.find((m) => m.user_id === uidAtual());
+    if (meu) { const b0 = writeBatch(db); b0.update(doc(db, "members", meu.id), { user_id: null, role: "membro" }); await b0.commit(); }
     const b = writeBatch(db);
     ms.forEach((m) => b.delete(doc(db, "members", m.id)));
     b.delete(doc(db, "invites", g.data().invite_code));
@@ -291,6 +379,7 @@ async function apagar(tabela, id) {
     b2.delete(ref);
     b2.delete(doc(db, "memberships", `${id}_${uid}`));
     await b2.commit();
+    esquecerChave(id);
     return;
   }
   const b = writeBatch(db);
@@ -353,34 +442,56 @@ const rpcs = {
       id: novoId("members"), group_id: gid, user_id: null, name: String(o.name).trim().slice(0, 40), role: "membro",
       is_child: !!o.is_child, share: 1, allowance: null, created_at: new Date(Date.now() + i + 1).toISOString(),
     }));
+    /* todo grupo novo nasce protegido: a chave é criada aqui e só sai do aparelho dentro do link de convite */
+    const chaveTxt = gerarChaveGrupo();
+    const k = await importarChaveGrupo(chaveTxt);
+    const livres = outros.filter((o) => !o.is_child);
     const b = writeBatch(db);
-    b.set(doc(db, "groups", gid), { name: nome, kind: p_kind, emoji, currency: p_currency || "BRL", invite_code: code, archived: false, created_by: uid, created_at: t, memberUids: [uid] });
+    b.set(doc(db, "groups", gid), await fechar("groups", { name: nome, kind: p_kind, emoji, currency: p_currency || "BRL", invite_code: code, archived: false, created_by: uid, created_at: t, memberUids: [uid] }, k, gid));
     b.set(doc(db, "memberships", `${gid}_${uid}`), { group_id: gid, user_id: uid, member_id: meuId, role: "admin" });
-    b.set(doc(db, "members", meuId), { group_id: gid, user_id: uid, name: String(p_my_name || "Eu").trim().slice(0, 40) || "Eu", role: "admin", is_child: false, share: 1, allowance: null, created_at: t });
-    outros.forEach(({ id, ...m }) => b.set(doc(db, "members", id), m));
-    b.set(doc(db, "invites", code), { group_id: gid, name: nome, kind: p_kind, emoji, open: outros.filter((o) => !o.is_child).map((o) => ({ id: o.id, name: o.name })) });
+    b.set(doc(db, "members", meuId), await fechar("members", { group_id: gid, user_id: uid, name: String(p_my_name || "Eu").trim().slice(0, 40) || "Eu", role: "admin", is_child: false, share: 1, allowance: null, created_at: t }, k, gid));
+    for (const { id, ...m } of outros) b.set(doc(db, "members", id), await fechar("members", m, k, gid));
+    const conv = await fechar("invites", { name: nome, emoji, nomes: Object.fromEntries(livres.map((o) => [o.id, o.name])) }, k, gid);
+    b.set(doc(db, "invites", code), { group_id: gid, kind: p_kind, open: livres.map((o) => ({ id: o.id })), c: conv.c });
     await b.commit();
+    guardarChave(gid, chaveTxt);
     return gid;
   },
 
-  async group_preview({ p_code }) {
+  async group_preview({ p_code, p_key }) {
     const code = String(p_code || "").trim().toUpperCase();
     const s = await getDoc(doc(db, "invites", code));
     if (!s.exists()) return null;
-    const inv = s.data();
-    const ja = (await getDoc(doc(db, "memberships", `${inv.group_id}_${uidAtual()}`))).exists();
-    return { id: inv.group_id, name: inv.name, kind: inv.kind, emoji: inv.emoji, already: ja, open: inv.open || [] };
+    let inv = s.data();
+    const gid = inv.group_id;
+    const ja = (await getDoc(doc(db, "memberships", `${gid}_${uidAtual()}`))).exists();
+    if (estaCifrado(inv)) {
+      const txt = chaveValida(p_key) ? p_key : chavesGrupo.texto(gid);
+      if (!txt) throw { message: "convite sem chave" };
+      try { inv = await abrir("invites", inv, await chaveDe(gid, txt), gid); } catch (e) { throw { message: "convite com chave errada" }; }
+      if (ja) guardarChave(gid, txt); // já é do grupo e abriu o link de novo: recupera o acesso neste cofre
+      return { id: gid, name: inv.name, kind: inv.kind, emoji: inv.emoji, already: ja, open: (inv.open || []).map((o) => ({ id: o.id, name: (inv.nomes || {})[o.id] || "Sem nome" })) };
+    }
+    return { id: gid, name: inv.name, kind: inv.kind, emoji: inv.emoji, already: ja, open: inv.open || [] };
   },
 
-  async join_group({ p_code, p_name, p_claim }) {
+  async join_group({ p_code, p_name, p_claim, p_key }) {
     const uid = uidAtual();
     if (!uid) throw { message: "Faça login para entrar no grupo" };
     const code = String(p_code || "").trim().toUpperCase();
     const inv = await getDoc(doc(db, "invites", code));
     if (!inv.exists()) throw { message: "Código de convite não encontrado" };
     const gid = inv.data().group_id;
+    const protegido = estaCifrado(inv.data());
+    const txt = chaveValida(p_key) ? p_key : chavesGrupo.texto(gid);
+    let k = null;
+    if (protegido) {
+      if (!txt) throw { message: "convite sem chave" };
+      k = await chaveDe(gid, txt);
+      try { await abrir("invites", inv.data(), k, gid); } catch (e) { throw { message: "convite com chave errada" }; }
+    }
     const shipRef = doc(db, "memberships", `${gid}_${uid}`);
-    if ((await getDoc(shipRef)).exists()) return gid;
+    if ((await getDoc(shipRef)).exists()) { if (k) guardarChave(gid, txt); return gid; }
     const open = inv.data().open || [];
     const b = writeBatch(db);
     let mid;
@@ -389,12 +500,14 @@ const rpcs = {
       b.update(doc(db, "members", mid), { user_id: uid, join_code: code });
     } else {
       mid = novoId("members");
-      b.set(doc(db, "members", mid), { group_id: gid, user_id: uid, name: String(p_name || "").trim().slice(0, 40) || "Membro", role: "membro", is_child: false, share: 1, allowance: null, created_at: agora(), join_code: code });
+      const novo = { group_id: gid, user_id: uid, name: String(p_name || "").trim().slice(0, 40) || "Membro", role: "membro", is_child: false, share: 1, allowance: null, created_at: agora(), join_code: code };
+      b.set(doc(db, "members", mid), k ? await fechar("members", novo, k, gid) : novo);
     }
     b.set(shipRef, { group_id: gid, user_id: uid, member_id: mid, role: "membro" });
     b.update(doc(db, "groups", gid), { memberUids: arrayUnion(uid) });
     b.update(doc(db, "invites", code), { open: open.filter((o) => o.id !== mid) });
     await b.commit();
+    if (k) guardarChave(gid, txt);
     return gid;
   },
 
@@ -416,17 +529,29 @@ const rpcs = {
     }
     // O nome fica no grupo, sem login, e volta para a lista do convite (outra pessoa pode assumir).
     const g = await getDoc(doc(db, "groups", gid));
-    const eu = await getDoc(doc(db, "members", member_id));
+    const euDoc = await getDoc(doc(db, "members", member_id));
+    const eu = { exists: () => euDoc.exists(), data: () => euDoc.data() };
     if (g.exists() && eu.exists()) {
       const invRef = doc(db, "invites", g.data().invite_code);
       const inv = await getDoc(invRef);
       const open = (inv.exists() && inv.data().open) || [];
-      if (!eu.data().is_child && !open.some((o) => o.id === member_id)) b.update(invRef, { open: [...open, { id: member_id, name: eu.data().name }] });
+      if (!eu.data().is_child && !open.some((o) => o.id === member_id)) {
+        const k = inv.exists() && estaCifrado(inv.data()) ? await chaveDe(gid) : null;
+        if (k) { // grupo protegido: o nome volta para a lista do convite, cifrado
+          const aberto = await abrir("invites", inv.data(), k, gid);
+          const meu = await abrir("members", comId(euDoc), k, gid);
+          const f = await fechar("invites", { name: aberto.name, emoji: aberto.emoji, nomes: { ...(aberto.nomes || {}), [member_id]: meu.name } }, k, gid);
+          b.update(invRef, { open: [...open, { id: member_id }], c: f.c });
+        } else if (!inv.exists() || !estaCifrado(inv.data())) {
+          b.update(invRef, { open: [...open, { id: member_id, name: eu.data().name }] });
+        }
+      }
     }
     b.update(doc(db, "members", member_id), { user_id: null, role: "membro" });
     b.update(doc(db, "groups", gid), { memberUids: arrayRemove(uid) });
     b.delete(shipRef);
     await b.commit();
+    esquecerChave(gid);
     return null;
   },
 
@@ -445,7 +570,7 @@ const rpcs = {
         const ref = doc(db, "expenses", p.p_id);
         const s = await tx.get(ref);
         if (!s.exists()) throw { message: "Despesa não encontrada" };
-        tx.update(ref, dados);
+        tx.update(ref, estaCifrado(s.data()) ? await patchParaNuvem("expenses", p.p_group, comId(s), dados) : dados);
       });
       return p.p_id;
     }
@@ -455,7 +580,7 @@ const rpcs = {
     await runTransaction(db, async (tx) => {
       const ref = doc(db, "expenses", id);
       if (p.p_recurring && (await tx.get(ref)).exists()) throw { message: "duplicate key" };
-      tx.set(ref, { ...dados, recurring_id: p.p_recurring || null, occurrence: occ, created_by: uid, created_at: agora() });
+      tx.set(ref, await paraNuvem("expenses", p.p_group, { ...dados, recurring_id: p.p_recurring || null, occurrence: occ, created_by: uid, created_at: agora() }));
     });
     return id;
   },

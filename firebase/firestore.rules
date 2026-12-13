@@ -1,5 +1,5 @@
 rules_version = '2';
-// Saldo Verde · regras do Firestore (grupos compartilhados).
+// Saldo Verde · regras do Firestore (grupos compartilhados, cofre pessoal e avisos).
 // Mesma ideia das regras antigas do Supabase: cada pessoa só vê e mexe nos grupos de que participa.
 // Como aplicar: Firebase → Firestore Database → Regras → colar este arquivo inteiro → Publicar.
 service cloud.firestore {
@@ -15,6 +15,11 @@ service cloud.firestore {
     function grupo(gid) { return get(/databases/$(database)/documents/groups/$(gid)).data; }
     function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
     function valor(v) { return (v is int || v is float) && v > 0; }
+    // Grupos protegidos: nomes, valores e descrições chegam cifrados pelo aparelho no campo "c" (src/cofre/grupos.mjs).
+    function cifrado(d) {
+      return d.c is map && d.c.keys().hasOnly(['v', 'iv', 'ct']) && d.c.v == 1
+        && d.c.iv is string && d.c.iv.size() <= 32 && d.c.ct is string && d.c.ct.size() >= 20 && d.c.ct.size() <= 20000;
+    }
 
     // ---------- Grupos ----------
     match /groups/{gid} {
@@ -22,12 +27,12 @@ service cloud.firestore {
       allow create: if logado()
         && request.resource.data.created_by == uid()
         && request.resource.data.memberUids == [uid()]
-        && texto(request.resource.data.name, 1, 60)
+        && (texto(request.resource.data.name, 1, 60) || cifrado(request.resource.data))
         && request.resource.data.kind in ['casa', 'viagem']
         && texto(request.resource.data.invite_code, 6, 12)
         && existsAfter(/databases/$(database)/documents/invites/$(request.resource.data.invite_code));
       // admin muda nome, arquivar e a lista de logins (ao remover alguém)
-      allow update: if (admin(gid) && so(['name', 'archived', 'memberUids']) && texto(request.resource.data.name, 1, 60))
+      allow update: if (admin(gid) && so(['name', 'archived', 'memberUids', 'c']) && (texto(request.resource.data.name, 1, 60) || cifrado(request.resource.data)))
         // quem entra pelo convite: só se acrescenta à lista
         || (logado() && so(['memberUids'])
             && request.resource.data.memberUids.toSet() == resource.data.memberUids.toSet().union([uid()].toSet())
@@ -68,7 +73,7 @@ service cloud.firestore {
       allow create: if logado()
         && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.group_id)).data.created_by == uid()
         && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.group_id)).data.invite_code == code;
-      allow update: if so(['open', 'name']) && (membro(resource.data.group_id) || membroDepois(resource.data.group_id));
+      allow update: if so(['open', 'name', 'c']) && (membro(resource.data.group_id) || membroDepois(resource.data.group_id));
       allow delete: if admin(resource.data.group_id);
     }
 
@@ -77,7 +82,7 @@ service cloud.firestore {
       allow read: if membro(resource.data.group_id);
       allow create: if
         // admin cadastra alguém sem login (filho, quem ainda não entrou)
-        (admin(request.resource.data.group_id) && request.resource.data.user_id == null && texto(request.resource.data.name, 1, 40))
+        (admin(request.resource.data.group_id) && request.resource.data.user_id == null && (texto(request.resource.data.name, 1, 40) || cifrado(request.resource.data)))
         // criação do grupo: quem criou cadastra a si mesmo e os outros nomes
         || (logado() && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.group_id)).data.created_by == uid()
             && !exists(/databases/$(database)/documents/groups/$(request.resource.data.group_id))
@@ -85,10 +90,10 @@ service cloud.firestore {
         // entrar pelo convite com um nome novo
         || (logado() && request.resource.data.user_id == uid() && request.resource.data.role == 'membro'
             && request.resource.data.join_code == grupo(request.resource.data.group_id).invite_code
-            && texto(request.resource.data.name, 1, 40));
+            && (texto(request.resource.data.name, 1, 40) || cifrado(request.resource.data)));
       allow update: if
         // admin edita nome, proporção, mesada, papel
-        (admin(resource.data.group_id) && so(['name', 'share', 'is_child', 'allowance', 'role', 'user_id'])
+        (admin(resource.data.group_id) && so(['name', 'share', 'is_child', 'allowance', 'role', 'user_id', 'c'])
           && request.resource.data.user_id == resource.data.user_id)
         // admin tira o login de alguém (ao promover/remover) ou quem sai do grupo libera o próprio nome
         || (membro(resource.data.group_id) && resource.data.user_id == uid() && so(['user_id', 'role'])
@@ -106,25 +111,25 @@ service cloud.firestore {
       allow get: if logado() && (resource == null || membro(resource.data.group_id)); // conta fixa: ver se o mês já foi pago
       allow list: if membro(resource.data.group_id);
       allow create: if membro(request.resource.data.group_id) && request.resource.data.created_by == uid()
-        && valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80)
-        && request.resource.data.status in ['pago', 'previsto'];
+        && (cifrado(request.resource.data) || (valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80)
+        && request.resource.data.status in ['pago', 'previsto']));
       allow update: if membro(resource.data.group_id) && request.resource.data.group_id == resource.data.group_id
         && request.resource.data.created_by == resource.data.created_by
-        && valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80);
+        && (cifrado(request.resource.data) || (valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80)));
       allow delete: if membro(resource.data.group_id) && (resource.data.created_by == uid() || admin(resource.data.group_id));
     }
 
     match /settlements/{sid} {
       allow read: if membro(resource.data.group_id);
       allow create: if membro(request.resource.data.group_id) && request.resource.data.created_by == uid()
-        && valor(request.resource.data.amount) && request.resource.data.from_member != request.resource.data.to_member;
+        && (cifrado(request.resource.data) || (valor(request.resource.data.amount) && request.resource.data.from_member != request.resource.data.to_member));
       allow delete: if membro(resource.data.group_id) && (resource.data.created_by == uid() || admin(resource.data.group_id));
     }
 
     match /recurring/{rid} {
       allow read: if membro(resource.data.group_id);
       allow create: if membro(request.resource.data.group_id) && request.resource.data.created_by == uid()
-        && valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80);
+        && (cifrado(request.resource.data) || (valor(request.resource.data.amount) && texto(request.resource.data.description, 1, 80)));
       allow update: if membro(resource.data.group_id) && request.resource.data.group_id == resource.data.group_id
         && request.resource.data.created_by == resource.data.created_by;
       allow delete: if membro(resource.data.group_id) && (resource.data.created_by == uid() || admin(resource.data.group_id));

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
-import { sb, appUrl } from "./lib/nuvem.js";
+import { sb, appUrl, chavesGrupo } from "./lib/nuvem.js";
+import { montarLink, lerConvite } from "./cofre/grupos.mjs";
 import {
   MONTHS, MS, pad, ym, todayStr, addM, monthIdx, yearOf, monthLabel, shortMonth,
   r2, money, fmtDate, parseMoney, Icon, HBar, ConfirmX,
@@ -148,6 +149,9 @@ function errMsg(e) {
   if (/Failed to fetch|NetworkError|network|Load failed/i.test(m)) return "Não foi possível falar com o servidor do app. Confira a internet e, se ela estiver ok, feche e abra o app de novo.";
   if (/rate limit|too many/i.test(m)) return "Muitas tentativas seguidas. Aguarde alguns minutos.";
   if (/expenses_recurring_id_occurrence_key|duplicate key/i.test(m)) return "Essa conta já foi registrada como paga por alguém do grupo.";
+  if (/convite sem chave/i.test(m)) return "Este grupo é protegido: abra o link completo do convite (o código sozinho não abre). Peça o link de novo a quem te convidou.";
+  if (/convite com chave errada/i.test(m)) return "O link do convite está incompleto ou foi alterado. Peça um link novo a quem te convidou.";
+  if (/grupo trancado/i.test(m)) return "Este aparelho não tem a chave do grupo. Abra de novo o link de convite.";
   if (/foreign key/i.test(m)) return "Esta pessoa tem despesas ou pagamentos no grupo e não pode ser removida.";
   if (/row-level security|permission denied/i.test(m)) return "Você não tem permissão para fazer isso neste grupo.";
   return m || "Algo deu errado. Tente de novo.";
@@ -273,20 +277,25 @@ function useSession() {
 /* ============================================================
    Entrada da seção
    ============================================================ */
+/* O convite chega como link: ?convite=CÓDIGO#k=CHAVE. A chave fica depois do "#", que o navegador não envia ao servidor.
+   Guardamos o convite neste aparelho até a pessoa entrar no grupo (ela pode precisar fazer login antes). */
+function capturarConvite(limparEndereco) {
+  try {
+    const q = new URLSearchParams(location.search).get("convite");
+    if (q) {
+      const lido = lerConvite(`?convite=${q}${location.hash}`);
+      if (lido.codigo) localStorage.setItem(INVITE_KEY, montarLink("", lido.codigo, lido.chave));
+      if (limparEndereco) history.replaceState(null, "", location.pathname);
+    }
+    return localStorage.getItem(INVITE_KEY) || "";
+  } catch (e) { return ""; }
+}
+capturarConvite(false); // logo ao abrir o app, antes do login
+
 export function GroupsSection({ sel, setSel, notify }) {
   const [session, recovery, setRecovery] = useSession();
   const [openId, setOpenId] = useState(null);
-  const [invite, setInvite] = useState(() => {
-    try {
-      const q = new URLSearchParams(location.search).get("convite");
-      if (q) {
-        localStorage.setItem(INVITE_KEY, q.toUpperCase());
-        history.replaceState(null, "", location.pathname + location.hash);
-        return q.toUpperCase();
-      }
-      return localStorage.getItem(INVITE_KEY) || "";
-    } catch (e) { return ""; }
-  });
+  const [invite, setInvite] = useState(() => capturarConvite(true));
   const clearInvite = () => { try { localStorage.removeItem(INVITE_KEY); } catch (e) { /* ignora */ } setInvite(""); };
 
   return (
@@ -467,7 +476,7 @@ function GroupsHome({ session, onOpen, notify, invite, clearInvite }) {
       <div className="g-bar">
         <div className="top" style={{ marginBottom: 0 }}><div><h1>Grupos</h1><p>Olá, {userName}. Escolha um grupo ou crie um novo.</p></div></div>
         <div className="g-actions">
-          <button className="btn ghost" onClick={() => setPanel(panel === "join" ? "" : "join")}>Entrar com código</button>
+          <button className="btn ghost" onClick={() => setPanel(panel === "join" ? "" : "join")}>Entrar com link</button>
           <button className="btn sm" onClick={() => setPanel(panel === "new" ? "" : "new")}>Novo grupo</button>
         </div>
       </div>
@@ -480,10 +489,10 @@ function GroupsHome({ session, onOpen, notify, invite, clearInvite }) {
         !groups.length && !panel ? (
           <div className="card empty">
             <b>Você ainda não participa de nenhum grupo</b>
-            Crie um para a sua casa ou para a próxima viagem e convide as pessoas pelo código.
+            Crie um para a sua casa ou para a próxima viagem e convide as pessoas pelo link.
             <div className="btnrow" style={{ justifyContent: "center", marginTop: 14 }}>
               <button className="btn sm" onClick={() => setPanel("new")}>Criar grupo</button>
-              <button className="btn ghost" onClick={() => setPanel("join")}>Tenho um código</button>
+              <button className="btn ghost" onClick={() => setPanel("join")}>Tenho um link de convite</button>
             </div>
           </div>
         ) : (
@@ -591,13 +600,13 @@ function JoinGroup({ initial, userName, onCancel, onJoined }) {
   const [busy, setBusy] = useState(false);
 
   const look = async (c) => {
-    const v = (c || code).trim().toUpperCase();
-    if (v.length < 4) return setErr("Digite o código de convite.");
+    const lido = lerConvite(c || code);
+    if (!lido.codigo) return setErr("Cole aqui o link de convite que você recebeu.");
     setBusy(true); setErr("");
-    const { data, error } = await sb.rpc("group_preview", { p_code: v });
+    const { data, error } = await sb.rpc("group_preview", { p_code: lido.codigo, p_key: lido.chave });
     setBusy(false);
     if (error) return setErr(errMsg(error));
-    if (!data) return setErr("Não encontramos um grupo com esse código. Confira com quem te convidou.");
+    if (!data) return setErr("Não encontramos um grupo com esse convite. Confira com quem te convidou.");
     if (data.already) return onJoined(data.id);
     setPv(data);
     setClaim(data.open.length ? data.open[0].id : "");
@@ -606,7 +615,7 @@ function JoinGroup({ initial, userName, onCancel, onJoined }) {
 
   const join = async () => {
     setBusy(true); setErr("");
-    const { data, error } = await sb.rpc("join_group", { p_code: code.trim().toUpperCase(), p_name: name.trim(), p_claim: claim || null });
+    const { data, error } = await sb.rpc("join_group", { p_code: lerConvite(code).codigo, p_key: lerConvite(code).chave, p_name: name.trim(), p_claim: claim || null });
     setBusy(false);
     if (error) return setErr(errMsg(error));
     onJoined(data);
@@ -617,12 +626,12 @@ function JoinGroup({ initial, userName, onCancel, onJoined }) {
       <div className="sheet-h" style={{ marginBottom: 0 }}><h2>Entrar em um grupo</h2><button type="button" className="iconbtn" onClick={onCancel} aria-label="Fechar"><Icon name="x" size={18} /></button></div>
       {!pv ? (
         <>
-          <div className="field"><label htmlFor="jg-code">Código de convite</label>
+          <div className="field"><label htmlFor="jg-code">Link de convite</label>
             <div className="addline">
-              <input id="jg-code" className="input" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Ex.: 7F3A9C21" autoCapitalize="characters" style={{ letterSpacing: ".1em", fontWeight: 600 }} />
+              <input id="jg-code" className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Cole o link que você recebeu" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
               <button type="button" className="btn" style={{ height: 42 }} onClick={() => look()} disabled={busy}>{busy ? "…" : "Buscar"}</button>
             </div></div>
-          <p className="hint">Peça o código para quem criou o grupo. Ele aparece em “Pessoas”.</p>
+          <p className="hint">Peça o link para alguém do grupo: ele aparece em “Pessoas” → convite. O link carrega a chave que abre os dados do grupo, por isso o código sozinho não basta.</p>
         </>
       ) : (
         <>
@@ -700,6 +709,13 @@ function GroupView({ id, session, sel, setSel, onBack, notify }) {
     </div>
   );
   if (!g) return <div className="card empty">Abrindo o grupo…</div>;
+  if (g.locked) return (
+    <div className="g-wrap">
+      <button className="back" onClick={onBack}><Icon name="left" size={18} />Grupos</button>
+      <div className="card empty"><b>🔒 Grupo protegido</b>Os dados deste grupo são embaralhados e este aparelho ainda não tem a chave. Peça a alguém do grupo o link de convite e abra-o aqui: o acesso volta na hora.</div>
+    </div>
+  );
+  const antigo = !chavesGrupo.tem(g.id);
 
   const me = members.find((m) => m.user_id === session.user.id);
   const isAdmin = !!me && me.role === "admin";
@@ -723,6 +739,7 @@ function GroupView({ id, session, sel, setSel, onBack, notify }) {
     <div className="g-wrap">
       <div className="g-top">
         <button className="back" onClick={onBack}><Icon name="left" size={18} />Grupos</button>
+        {antigo && <p className="hint" style={{ margin: "0 0 10px" }}>Este grupo foi criado antes da proteção dos grupos: os dados dele não são embaralhados. Para ter a proteção, crie um grupo novo.</p>}
         <div className="g-bar">
           <div className="g-title">
             <span className="g-emoji">{g.emoji}</span>
@@ -1353,11 +1370,12 @@ function SummaryTab({ g, members, expenses: allExp, recurring, sel, fm, isAdmin,
 
 /* ---------- Convite (código, link e compartilhar) ---------- */
 function InviteBox({ g, members }) {
-  const link = `${appUrl()}?convite=${g.invite_code}`;
+  const chave = chavesGrupo.texto(g.id);
+  const link = montarLink(appUrl(), g.invite_code, chave);
   const [copied, setCopied] = useState("");
   const [err, setErr] = useState("");
   const pending = (members || []).filter((m) => !m.user_id && !m.is_child);
-  const text = `Entre no grupo “${g.name}” no Saldo Verde para dividirmos as despesas. Abra o link: ${link} (código ${g.invite_code})`;
+  const text = `Entre no grupo “${g.name}” no Saldo Verde para dividirmos as despesas. Abra o link: ${link}${chave ? "" : ` (código ${g.invite_code})`}`;
   const copy = async (value, what) => {
     try { await navigator.clipboard.writeText(value); setCopied(what); setErr(""); setTimeout(() => setCopied(""), 2200); }
     catch (e) {
@@ -1381,10 +1399,11 @@ function InviteBox({ g, members }) {
         </button>
       </div>
       <p className="hint">{canShare ? "“Enviar convite” abre o WhatsApp, Mensagens e outros apps do celular." : "Cole a mensagem no WhatsApp ou onde preferir."}</p>
-      <div className="code-box">
+      {chave && <p className="hint">🔒 O link carrega a chave que abre os dados do grupo. Envie só para quem deve participar.</p>}
+      {!chave && <div className="code-box">
         <div><small className="hint">Código do grupo</small><br /><code>{g.invite_code}</code></div>
         <button type="button" className="btn ghost" onClick={() => copy(g.invite_code, "code")}>{copied === "code" ? "Copiado" : "Copiar código"}</button>
-      </div>
+      </div>}
       <div className="field"><label htmlFor="inv-link">Link de convite</label>
         <div className="addline">
           <input id="inv-link" className="input" readOnly value={link} onFocus={(e) => e.target.select()} />

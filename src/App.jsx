@@ -4,6 +4,7 @@ import {
   r2, sum, brl, brlShort, uid, fmtDate, parseMoney, Icon, HBar, ConfirmX,
 } from "./shared.jsx";
 import { GroupsSection } from "./groups.jsx";
+import { chavesGrupo } from "./lib/nuvem.js";
 import { FeedbackButton } from "./feedback.jsx";
 import { DividasSection } from "./dividas/Dividas.jsx";
 import { InvestimentosSection } from "./investimentos/Investimentos.jsx";
@@ -200,7 +201,7 @@ function makeSample() {
   return { tx, rec, cards, purchases, goal: 1000, sample: true };
 }
 
-const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], debtNegs: [], netWorth: [], invest: [], goals: [], goal: 1000, sample: false };
+const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], debtNegs: [], netWorth: [], groupKeys: [], invest: [], goals: [], goal: 1000, sample: false };
 
 /* ---------- Contas previstas e repetições ---------- */
 const daysIn = (m) => new Date(yearOf(m), monthIdx(m) + 1, 0).getDate();
@@ -1500,7 +1501,7 @@ function AppLogado({ conta }) {
   const nuvem = useDadosNaNuvem(conta);
   const { data, setData } = nuvem;
   const [tab, setTab] = useState(() => {
-    try { return new URLSearchParams(location.search).get("convite") ? "groups" : "overview"; } catch (e) { return "overview"; }
+    try { return (new URLSearchParams(location.search).get("convite") || localStorage.getItem("saldo-verde-convite")) ? "groups" : "overview"; } catch (e) { return "overview"; }
   });
   const [preset, setPreset] = useState("");
   const [sel, setSel] = useState(ym(new Date()));
@@ -1533,6 +1534,10 @@ function AppLogado({ conta }) {
       </div>
     );
   }
+
+  /* chaves dos grupos: moram no cofre pessoal (cifradas) e são entregues à camada dos grupos a cada desenho da tela */
+  chavesGrupo.definir(data.groupKeys);
+  chavesGrupo.aoGuardar((id, k) => setData((d) => ({ ...d, groupKeys: [...(d.groupKeys || []).filter((x) => x.id !== id), ...(k ? [{ id, k }] : [])] })));
 
   const inst = expandInstallments(data.purchases || []);
   const go = (t, p = "") => { setPreset(p); setTab(t); };
@@ -1600,7 +1605,7 @@ function AppLogado({ conta }) {
             <p>📝 Você está vendo <b>dados de exemplo</b> para explorar o app. Quando quiser, apague tudo e comece com seus próprios lançamentos.</p>
             <div className="btns">
               <button className={`btn sm${confirmClear ? " danger" : ""}`}
-                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debtPlan: d.debtPlan, debtCheck: d.debtCheck, pushOn: d.pushOn, netWorth: d.netWorth || [], debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), debtNegs: (d.debtNegs || []).filter((r) => debts.some((x) => x.id === r.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
+                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debtPlan: d.debtPlan, debtCheck: d.debtCheck, pushOn: d.pushOn, groupKeys: d.groupKeys || [], netWorth: d.netWorth || [], debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), debtNegs: (d.debtNegs || []).filter((r) => debts.some((x) => x.id === r.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
                 {confirmClear ? "Confirmar: apagar exemplos" : "Começar do zero"}
               </button>
               <button className="btn ghost" onClick={() => setData((d) => ({ ...d, sample: false }))}>Manter e ocultar aviso</button>
