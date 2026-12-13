@@ -1587,7 +1587,7 @@ function AppLogado({ conta }) {
             <p>📝 Você está vendo <b>dados de exemplo</b> para explorar o app. Quando quiser, apague tudo e comece com seus próprios lançamentos.</p>
             <div className="btns">
               <button className={`btn sm${confirmClear ? " danger" : ""}`}
-                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
+                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debtPlan: d.debtPlan, debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
                 {confirmClear ? "Confirmar: apagar exemplos" : "Começar do zero"}
               </button>
               <button className="btn ghost" onClick={() => setData((d) => ({ ...d, sample: false }))}>Manter e ocultar aviso</button>

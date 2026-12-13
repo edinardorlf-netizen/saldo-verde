@@ -7,6 +7,7 @@ import {
 } from "./motor/dividas.mjs";
 import { sugerirDivisao, validarPagamento, historico, totaisPagos, progresso, registrar, desfazer, excluirDividas } from "./motor/pagamentos.mjs";
 import { painel, LIMITE_ATENCAO, LIMITE_ALERTA } from "./motor/painel.mjs";
+import { Plano, ResumoDoPlano, pcss } from "./Plano.jsx";
 
 /* ============================================================
    Sair das Dívidas — telas
@@ -461,7 +462,7 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
   const p = painel(dividas, pagamentos, { rendaCent: Math.round((rendaMes || 0) * 100), hoje: todayStr() });
   const lista = ordenar(dividas);
   const temExemplo = dividas.some((d) => d.exemplo);
-  const aberta = tela && tela !== "nova" ? dividas.find((d) => d.id === tela.id) : null;
+  const aberta = tela && tela !== "nova" && tela !== "plano" ? dividas.find((d) => d.id === tela.id) : null;
   const modo = aberta ? tela.modo : null;
   const editando = modo === "editar" ? aberta : null;
 
@@ -480,6 +481,16 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
     notify(quita ? "Dívida quitada! 🎉" : "Pagamento registrado.");
   };
   const desfazerPg = (p) => { setData((x) => desfazer(x, p.id)); notify("Pagamento desfeito."); };
+
+  if (tela === "plano") {
+    return (
+      <div className="stack">
+        <style>{dcss + pcss}</style>
+        <Plano dividas={dividas} cfg={data.debtPlan} onMudar={(cfg) => setData((x) => ({ ...x, debtPlan: cfg }))} onVoltar={() => setTela(null)} />
+        <Aviso />
+      </div>
+    );
+  }
 
   if (modo === "ver" || modo === "pagar") {
     return (
@@ -530,6 +541,8 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
       ) : (
         <>
           <Painel p={p} irParaLancar={irParaLancar} />
+
+          {p.quantidade > 0 && <ResumoDoPlano dividas={dividas} cfg={data.debtPlan} onAbrir={() => setTela("plano")} />}
 
           <div className="card">
             <div className="card-h">
