@@ -146,8 +146,8 @@ export function pularMes(dados, dividaId, mes) {
   return { ...dados, debts: (dados.debts || []).map((d) => (d.id === dividaId && !(d.pulados || []).includes(mes) ? { ...d, pulados: [...(d.pulados || []), mes] } : d)) };
 }
 
-/** Apaga dívidas e, junto, os pagamentos delas (os lançamentos de gasto ficam no histórico do mês). */
+/** Apaga dívidas e, junto, os pagamentos e as negociações delas (os lançamentos de gasto ficam no histórico do mês). */
 export function excluirDividas(dados, ids) {
   const fora = new Set(ids);
-  return { ...dados, debts: (dados.debts || []).filter((d) => !fora.has(d.id)), debtPays: (dados.debtPays || []).filter((p) => !fora.has(p.dividaId)) };
+  return { ...dados, debts: (dados.debts || []).filter((d) => !fora.has(d.id)), debtPays: (dados.debtPays || []).filter((p) => !fora.has(p.dividaId)), debtNegs: (dados.debtNegs || []).filter((r) => !fora.has(r.dividaId)) };
 }

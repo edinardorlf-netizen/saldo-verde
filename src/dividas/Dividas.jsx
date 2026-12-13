@@ -9,6 +9,8 @@ import { sugerirDivisao, validarPagamento, historico, totaisPagos, progresso, re
 import { painel, LIMITE_ATENCAO, LIMITE_ALERTA } from "./motor/painel.mjs";
 import { Plano, ResumoDoPlano, pcss } from "./Plano.jsx";
 import { Simulador, scss } from "./Simulador.jsx";
+import { Lembretes, SecaoNegociacoes, FormRegistro, FormAcordo, ncss } from "./Negociacoes.jsx";
+import { lembretesPendentes, marcarLembrete, aplicarAcordo } from "./motor/negociacoes.mjs";
 
 /* ============================================================
    Sair das Dívidas — telas
@@ -458,6 +460,7 @@ function Linha({ d, onAbrir }) {
 export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }) {
   const dividas = data.debts || [];
   const pagamentos = data.debtPays || [];
+  const negs = data.debtNegs || [];
   const [tela, setTela] = useState(null); /* null = lista · "nova" · { id, modo: "ver" | "editar" | "pagar" } */
   useEffect(() => { try { window.scrollTo(0, 0); } catch (e) { /* ignora */ } }, [tela]);
   const p = painel(dividas, pagamentos, { rendaCent: Math.round((rendaMes || 0) * 100), hoje: todayStr() });
@@ -482,6 +485,24 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
     notify(quita ? "Dívida quitada! 🎉" : "Pagamento registrado.");
   };
   const desfazerPg = (p) => { setData((x) => desfazer(x, p.id)); notify("Pagamento desfeito."); };
+  const marcar = (id, feito = true) => { setData((x) => ({ ...x, debtNegs: marcarLembrete(x.debtNegs, id, feito) })); notify(feito ? "Lembrete marcado como feito." : "Lembrete reaberto."); };
+  const ver = () => setTela({ id: aberta.id, modo: "ver" });
+
+  if (modo === "negociar" || modo === "acordo") {
+    const reg = tela.regId ? negs.find((r) => r.id === tela.regId) : null;
+    return (
+      <div className="stack">
+        <style>{dcss + ncss}</style>
+        {modo === "negociar"
+          ? <FormRegistro key={tela.regId || "novo"} divida={aberta} registro={reg} onVoltar={ver}
+              onSalvar={(r) => { setData((x) => { const l = x.debtNegs || []; return { ...x, debtNegs: l.some((y) => y.id === r.id) ? l.map((y) => (y.id === r.id ? r : y)) : [...l, r] }; }); ver(); notify(reg ? "Negociação atualizada." : "Negociação registrada."); }}
+              onExcluir={(r) => { setData((x) => ({ ...x, debtNegs: (x.debtNegs || []).filter((y) => y.id !== r.id) })); ver(); notify("Negociação excluída."); }} />
+          : <FormAcordo key={tela.regId || "acordo"} divida={aberta} registro={reg} onVoltar={ver}
+              onSalvar={(a) => { const hoje = todayStr(); setData((x) => ({ ...x, debts: x.debts.map((d) => (d.id === aberta.id ? aplicarAcordo(d, a, { hoje }) : d)), debtNegs: reg ? (x.debtNegs || []).map((y) => (y.id === reg.id ? { ...y, resposta: "aceita" } : y)) : x.debtNegs })); ver(); notify("Acordo salvo. A dívida agora segue as novas condições."); }} />}
+        <Aviso />
+      </div>
+    );
+  }
 
   if (tela === "simular") {
     return (
@@ -506,10 +527,11 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
   if (modo === "ver" || modo === "pagar") {
     return (
       <div className="stack">
-        <style>{dcss}</style>
+        <style>{dcss + ncss}</style>
         {modo === "pagar"
           ? <Pagamento key={aberta.id} divida={aberta} onSalvar={pagar} onVoltar={() => setTela({ id: aberta.id, modo: "ver" })} />
           : <Detalhe divida={aberta} pagamentos={pagamentos} onPagar={() => setTela({ id: aberta.id, modo: "pagar" })} onEditar={() => setTela({ id: aberta.id, modo: "editar" })} onDesfazer={desfazerPg} onVoltar={() => setTela(null)} />}
+        {modo === "ver" && <SecaoNegociacoes divida={aberta} registros={negs} onNovo={() => setTela({ id: aberta.id, modo: "negociar" })} onEditar={(r) => setTela({ id: aberta.id, modo: "negociar", regId: r.id })} onAcordo={(r) => setTela({ id: aberta.id, modo: "acordo", regId: r.id })} onMarcar={marcar} />}
         <Aviso />
       </div>
     );
@@ -518,7 +540,7 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
   if (tela === "nova" || editando) {
     return (
       <div className="stack">
-        <style>{dcss}</style>
+        <style>{dcss + ncss}</style>
         <Formulario key={editando ? editando.id : "nova"} divida={editando} onSalvar={salvar} onExcluir={excluir} onVoltar={() => setTela(editando ? { id: editando.id, modo: "ver" } : null)} />
         <Aviso />
       </div>
@@ -527,7 +549,7 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
 
   return (
     <div className="stack">
-      <style>{dcss}</style>
+      <style>{dcss + ncss}</style>
 
       {temExemplo && (
         <div className="banner" style={{ marginBottom: 0 }}>
@@ -551,6 +573,8 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
         </div>
       ) : (
         <>
+          <Lembretes itens={lembretesPendentes(negs, dividas, todayStr())} onAbrir={(l) => setTela({ id: l.dividaId, modo: "ver" })} onMarcar={(id) => marcar(id)} />
+
           <Painel p={p} irParaLancar={irParaLancar} />
 
           {p.quantidade > 0 && <ResumoDoPlano dividas={dividas} cfg={data.debtPlan} onAbrir={() => setTela("plano")} onSimular={() => setTela("simular")} />}
