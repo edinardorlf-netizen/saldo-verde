@@ -5,6 +5,7 @@ import {
 } from "./shared.jsx";
 import { GroupsSection } from "./groups.jsx";
 import { FeedbackButton } from "./feedback.jsx";
+import { DividasSection } from "./dividas/Dividas.jsx";
 
 /* ============================================================
    Saldo Verde — controle financeiro pessoal
@@ -148,7 +149,7 @@ function makeSample() {
   return { tx, rec, cards, purchases, goal: 1000, sample: true };
 }
 
-const EMPTY = { tx: [], rec: [], cards: [], purchases: [], goal: 1000, sample: false };
+const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], goal: 1000, sample: false };
 
 /* ---------- Contas previstas e repetições ---------- */
 const daysIn = (m) => new Date(yearOf(m), monthIdx(m) + 1, 0).getDate();
@@ -340,7 +341,7 @@ button{cursor:pointer}
 .ccard.add::before,.ccard.add::after{display:none}
 
 /* Ações rápidas */
-.quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}
+.quick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:16px}
 @media (max-width:560px){.quick{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .quick button{border:1px solid var(--line);background:var(--surface);border-radius:12px;padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:6px;font-weight:600;font-size:12.5px;color:var(--ink-2);transition:border-color .15s, background .15s}
 .quick button:hover{border-color:#B9DEC9;background:var(--green-tint)}
@@ -476,8 +477,9 @@ const TABS = [
   { id: "launch", label: "Lançar", short: "Lançar", icon: "plus", title: "Lançar", sub: "Registre receitas, gastos e compras no cartão" },
   { id: "cards", label: "Cartões", short: "Cartões", icon: "card", title: "Cartões", sub: "Limites, cores e parcelas futuras de cada cartão" },
   { id: "history", label: "Histórico", short: "Histórico", icon: "list", title: "Histórico", sub: "Tudo o que entrou e saiu no mês selecionado" },
+  { id: "debts", label: "Dívidas", short: "Dívidas", icon: "scale", title: "Sair das dívidas", sub: "Coloque todas as dívidas no papel para montar um plano", noMonth: true },
   { id: "groups", label: "Grupos", short: "Grupos", icon: "users", title: "Grupos", sub: "Despesas divididas com a família e em viagens", shared: true },
-  { id: "tips", label: "Dicas", short: "Dicas", icon: "bulb", title: "Dicas financeiras", sub: "Estratégias simples para organizar e fazer o dinheiro render" },
+  { id: "tips", label: "Dicas", short: "Dicas", icon: "bulb", title: "Dicas financeiras", sub: "Estratégias simples para organizar e fazer o dinheiro render", noMobile: true },
 ];
 
 /* ============================================================
@@ -757,6 +759,8 @@ function Overview({ data, setData, inst, sel, go }) {
             <button onClick={() => go("launch", "gasto")}><span className="qi" style={{ background: "var(--red-soft)" }}>🧾</span>Novo gasto</button>
             <button onClick={() => go("launch", "cartao")}><span className="qi" style={{ background: "#E8EEF6" }}>💳</span>Compra no cartão</button>
             <button onClick={() => go("history")}><span className="qi" style={{ background: "var(--amber-soft)" }}>📋</span>Ver histórico</button>
+            <button onClick={() => go("debts")}><span className="qi" style={{ background: "var(--red-soft)" }}>⚖️</span>Minhas dívidas</button>
+            <button onClick={() => go("tips")}><span className="qi" style={{ background: "var(--green-soft)" }}>💡</span>Dicas</button>
           </div>
         </div>
 
@@ -1406,6 +1410,7 @@ export default function App() {
     cards: <Cards data={data} setData={setData} inst={inst} sel={sel} notify={setToast} />,
     history: <History data={data} setData={setData} inst={inst} sel={sel} notify={setToast} />,
     tips: <Tips data={data} inst={inst} sel={sel} />,
+    debts: <DividasSection data={data} setData={setData} notify={setToast} />,
     groups: <GroupsSection sel={sel} setSel={setSel} notify={setToast} />,
   }[tab];
 
@@ -1446,20 +1451,20 @@ export default function App() {
             <h1>{meta.title}</h1>
             <p>{meta.sub}</p>
           </div>
-          <div className="picker" aria-label="Selecionar mês">
+          {!meta.noMonth && <div className="picker" aria-label="Selecionar mês">
             <button onClick={() => setSel(addM(sel, -1))} aria-label="Mês anterior"><Icon name="left" size={18} /></button>
             <span className="lbl num">{monthLabel(sel)}</span>
             <button onClick={() => setSel(addM(sel, 1))} aria-label="Próximo mês"><Icon name="right" size={18} /></button>
             {sel !== cur && <button className="today" onClick={() => setSel(cur)}>Hoje</button>}
-          </div>
+          </div>}
         </header>}
 
-        {data.sample && tab !== "groups" && (
+        {data.sample && tab !== "groups" && tab !== "debts" && (
           <div className="banner">
             <p>📝 Você está vendo <b>dados de exemplo</b> para explorar o app. Quando quiser, apague tudo e comece com seus próprios lançamentos.</p>
             <div className="btns">
               <button className={`btn sm${confirmClear ? " danger" : ""}`}
-                onClick={() => { if (confirmClear) { setData(EMPTY); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
+                onClick={() => { if (confirmClear) { setData((d) => ({ ...EMPTY, debts: (d.debts || []).filter((x) => !x.exemplo) })); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
                 {confirmClear ? "Confirmar: apagar exemplos" : "Começar do zero"}
               </button>
               <button className="btn ghost" onClick={() => setData((d) => ({ ...d, sample: false }))}>Manter e ocultar aviso</button>
@@ -1471,7 +1476,7 @@ export default function App() {
       </main>
 
       <nav className="bnav" aria-label="Seções">
-        {TABS.map((t) => (
+        {TABS.filter((t) => !t.noMobile).map((t) => (
           <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => go(t.id)}>
             <Icon name={t.icon} size={21} />{t.short}
           </button>

@@ -130,6 +130,39 @@ service cloud.firestore {
       allow delete: if membro(resource.data.group_id) && (resource.data.created_by == uid() || admin(resource.data.group_id));
     }
 
+    // ---------- Dados pessoais (lançamentos, cartões, dívidas): cofre de cada usuário ----------
+    // Tudo aqui chega JÁ CIFRADO pelo aparelho (src/cofre/cofre.mjs): o banco só guarda texto embaralhado.
+    // Só o dono lê e grava. Ninguém lista os cofres dos outros, nem administradores de grupo.
+    match /usuarios/{dono}/cofre/{nome} {
+      function ehDono() { return logado() && uid() == dono; }
+      function b64(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+      function copia(c) {
+        return c is map && c.keys().hasOnly(['sal', 'iv', 'ct', 'iteracoes'])
+          && b64(c.sal, 16, 64) && b64(c.iv, 12, 32) && b64(c.ct, 40, 128)
+          && c.iteracoes is int && c.iteracoes >= 600000;
+      }
+      // "chaves": as duas cópias trancadas da chave de dados (senha e código de recuperação)
+      function chavesOk(d) {
+        return d.keys().hasOnly(['v', 'senha', 'recuperacao', 'atualizado_em'])
+          && d.v == 1 && copia(d.senha) && copia(d.recuperacao);
+      }
+      // demais documentos: um pacote cifrado, com número de revisão
+      function pacoteOk(d) {
+        return d.keys().hasOnly(['v', 'iv', 'ct', 'rev', 'atualizado_em'])
+          && d.v == 1 && b64(d.iv, 12, 32) && b64(d.ct, 20, 900000) && d.rev is int;
+      }
+
+      allow read: if ehDono();
+      allow create: if ehDono() && nome.size() <= 40
+        && ((nome == 'chaves' && chavesOk(request.resource.data))
+          || (nome != 'chaves' && pacoteOk(request.resource.data) && request.resource.data.rev == 1));
+      // a revisão sobe de 1 em 1: um aparelho desatualizado não apaga o que outro já gravou
+      allow update: if ehDono()
+        && ((nome == 'chaves' && chavesOk(request.resource.data))
+          || (nome != 'chaves' && pacoteOk(request.resource.data) && request.resource.data.rev == resource.data.rev + 1));
+      allow delete: if ehDono();
+    }
+
     // ---------- Sugestões: qualquer um envia, ninguém lê pelo app ----------
     match /feedback/{fid} {
       allow create: if (request.resource.data.user_id == null || (logado() && request.resource.data.user_id == uid()))
