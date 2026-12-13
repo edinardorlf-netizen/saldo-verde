@@ -10,8 +10,8 @@ import { painel, LIMITE_ATENCAO, LIMITE_ALERTA } from "./motor/painel.mjs";
 import { Plano, ResumoDoPlano, pcss } from "./Plano.jsx";
 import { Simulador, scss } from "./Simulador.jsx";
 import { Conferencia, ResumoDaConferencia, ccss } from "./Conferencia.jsx";
-import { Lembretes, SecaoNegociacoes, FormRegistro, FormAcordo, ncss } from "./Negociacoes.jsx";
-import { lembretesPendentes, marcarLembrete, aplicarAcordo } from "./motor/negociacoes.mjs";
+import { AvisosNoCelular, Lembretes, SecaoNegociacoes, FormRegistro, FormAcordo, ncss } from "./Negociacoes.jsx";
+import { lembretesPendentes, marcarLembrete, aplicarAcordo, datasDeAviso } from "./motor/negociacoes.mjs";
 
 /* ============================================================
    Sair das Dívidas — telas
@@ -586,6 +586,8 @@ export function DividasSection({ data, setData, notify, rendaMes, irParaLancar }
       ) : (
         <>
           <Lembretes itens={lembretesPendentes(negs, dividas, todayStr())} onAbrir={(l) => setTela({ id: l.dividaId, modo: "ver" })} onMarcar={(id) => marcar(id)} />
+
+          {(negs.length > 0 || data.pushOn) && <AvisosNoCelular ligado={!!data.pushOn} datas={datasDeAviso(negs, dividas, todayStr())} onLigar={() => setData((x) => ({ ...x, pushOn: true }))} notify={notify} />}
 
           <Painel p={p} irParaLancar={irParaLancar} />
 

@@ -24,15 +24,18 @@ import {
 } from "firebase/auth";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+  setDoc,
   collection, doc, getDoc, getDocs, query, where, writeBatch, runTransaction, onSnapshot, arrayUnion, arrayRemove,
   connectFirestoreEmulator,
 } from "firebase/firestore";
+import { getMessaging, getToken, deleteToken, isSupported as pushSuportado } from "firebase/messaging";
 
 const cfg = (typeof window !== "undefined" && window.SALDO_VERDE_CONFIG && window.SALDO_VERDE_CONFIG.firebase) || null;
 
-let auth = null, db = null;
+let auth = null, db = null, fbApp = null;
 if (cfg && cfg.apiKey && cfg.projectId) {
   const app = initializeApp(cfg);
+  fbApp = app;
   auth = getAuth(app);
   auth.languageCode = "pt";
   try {
@@ -493,3 +496,36 @@ export const fb = { auth, db };
 export const sb = auth && db
   ? { auth: authApi, from, rpc, channel, removeChannel: (ch) => ch && ch._off && ch._off() }
   : null;
+
+/* ---------- Avisos no celular (push) dos lembretes de negociação ----------
+   Documento avisos/{uid}: { tokens: [aparelhos], datas: ["AAAA-MM-DD"], atualizado_em }.
+   É o único dado pessoal legível na nuvem: só datas, sem credor, valor ou texto.
+   O envio é feito uma vez por dia por scripts/enviar-lembretes.mjs. */
+const VAPID = (typeof window !== "undefined" && window.SALDO_VERDE_CONFIG && window.SALDO_VERDE_CONFIG.vapidKey) || "";
+const docAvisos = () => doc(db, "avisos", auth.currentUser.uid);
+export const avisos = {
+  configurado: () => !!(VAPID && fbApp),
+  async suportado() {
+    try { return !!VAPID && typeof Notification !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && (await pushSuportado()); } catch (e) { return false; }
+  },
+  permissao: () => (typeof Notification !== "undefined" ? Notification.permission : "denied"),
+  /* pede a permissão, registra este aparelho e grava as datas. Devolve { token } ou { erro }. */
+  async ativar(datas) {
+    try {
+      const p = await Notification.requestPermission();
+      if (p !== "granted") return { erro: "negado" };
+      const reg = await navigator.serviceWorker.ready;
+      const token = await getToken(getMessaging(fbApp), { vapidKey: VAPID, serviceWorkerRegistration: reg });
+      if (!token) return { erro: "sem_token" };
+      await setDoc(docAvisos(), { tokens: arrayUnion(token), datas: datas || [], atualizado_em: agora() }, { merge: true });
+      return { token };
+    } catch (e) { return { erro: "falhou" }; }
+  },
+  async gravarDatas(datas) {
+    try { await setDoc(docAvisos(), { datas: datas || [], atualizado_em: agora() }, { merge: true }); return true; } catch (e) { return false; }
+  },
+  async desativar(token) {
+    try { await setDoc(docAvisos(), { tokens: arrayRemove(token), atualizado_em: agora() }, { merge: true }); } catch (e) { /* segue */ }
+    try { await deleteToken(getMessaging(fbApp)); } catch (e) { /* segue */ }
+  },
+};

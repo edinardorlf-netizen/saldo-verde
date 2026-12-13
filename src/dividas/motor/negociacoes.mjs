@@ -124,3 +124,14 @@ export function validarAcordo(divida, a) {
   if (!vazio(a.diaVenc) && (Number.isNaN(inteiro(a.diaVenc)) || inteiro(a.diaVenc) < 1 || inteiro(a.diaVenc) > 31)) e.diaVenc = "Dia entre 1 e 31.";
   return e;
 }
+
+/** Datas (AAAA-MM-DD) em que o celular deve avisar: lembretes não feitos, de hoje em diante,
+    de dívidas que ainda existem. Sem repetição, em ordem, no máximo `max`.
+    É a ÚNICA informação das negociações que fica legível na nuvem (para o envio do aviso). */
+export function datasDeAviso(registros, dividas, hoje, max = 60) {
+  const existe = new Set((dividas || []).map((d) => d.id));
+  const datas = (registros || [])
+    .filter((r) => r.lembrete && !r.lembreteFeito && existe.has(r.dividaId) && r.lembrete >= hoje)
+    .map((r) => r.lembrete);
+  return [...new Set(datas)].sort().slice(0, max);
+}

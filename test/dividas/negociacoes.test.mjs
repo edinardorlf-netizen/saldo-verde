@@ -84,3 +84,20 @@ test("excluir dívida leva junto as negociações", () => {
   const d = excluirDividas({ debts: [div(), div({}, "b")], debtPays: [], debtNegs: [reg(), reg({ dividaId: "b" }, "r2")] }, ["a"]);
   assert.deepEqual(d.debtNegs.map((r) => r.id), ["r2"]);
 });
+
+import { datasDeAviso } from "../../src/dividas/motor/negociacoes.mjs";
+
+test("datas de aviso: só lembretes abertos, de hoje em diante, sem repetir", () => {
+  const l = [
+    reg({ data: "2026-12-01", lembrete: "2026-12-10" }, "passado"),
+    reg({ lembrete: "2026-12-20" }, "a"),
+    reg({ lembrete: "2026-12-20" }, "repetido"),
+    reg({ lembrete: HOJE }, "hoje"),
+    { ...reg({ lembrete: "2026-12-25" }, "feito"), lembreteFeito: true },
+    reg({ dividaId: "sumiu", lembrete: "2026-12-26" }, "orfao"),
+    reg({}, "sem"),
+  ];
+  assert.deepEqual(datasDeAviso(l, [div()], HOJE), [HOJE, "2026-12-20"]);
+  assert.deepEqual(datasDeAviso(l, [div()], HOJE, 1), [HOJE]);
+  assert.deepEqual(datasDeAviso(undefined, undefined, HOJE), []);
+});

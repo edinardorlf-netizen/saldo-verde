@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { avisos } from "../lib/nuvem.js";
 import { Icon, ConfirmX, todayStr, fmtDate } from "../shared.jsx";
 import { lerCentavos, lerTaxa, formatarCentavos as reais, centavosParaCampo } from "./motor/dinheiro.mjs";
 import { CANAIS, RESPOSTAS, canalDe, respostaDe, validarRegistro, normalizarRegistro, historicoNeg, validarAcordo } from "./motor/negociacoes.mjs";
@@ -36,6 +37,55 @@ function Cabecalho({ titulo, onVoltar }) {
     <div className="dv-head">
       <button type="button" className="dv-back" onClick={onVoltar} aria-label="Voltar"><Icon name="left" size={18} /></button>
       <h2>{titulo}</h2>
+    </div>
+  );
+}
+
+/* ---------- Avisos no celular (push) ----------
+   ligado = a pessoa ativou em algum aparelho (fica nos dados da conta);
+   o registro deste aparelho fica só nele (localStorage). */
+const CHAVE_PUSH = "saldo-verde-push";
+export function AvisosNoCelular({ ligado, datas, onLigar, notify }) {
+  const [pode, setPode] = useState(null);
+  const [token, setToken] = useState(() => { try { return localStorage.getItem(CHAVE_PUSH) || ""; } catch (e) { return ""; } });
+  const [ocupado, setOcupado] = useState(false);
+  const chave = datas.join(",");
+  useEffect(() => { let vivo = true; avisos.suportado().then((s) => { if (vivo) setPode(s); }); return () => { vivo = false; }; }, []);
+  /* mantém as datas da nuvem em dia, a partir de qualquer aparelho da conta */
+  useEffect(() => { if (ligado && avisos.configurado()) avisos.gravarDatas(datas); }, [ligado, chave]);
+  if (!avisos.configurado()) return null;
+
+  const ativar = async () => {
+    setOcupado(true);
+    const r = await avisos.ativar(datas);
+    setOcupado(false);
+    if (r.token) { try { localStorage.setItem(CHAVE_PUSH, r.token); } catch (e) { /* segue */ } setToken(r.token); if (!ligado) onLigar(); notify("Avisos ativados neste aparelho."); }
+    else notify(r.erro === "negado" ? "O aparelho não deu permissão para notificações." : "Não foi possível ativar os avisos agora.");
+  };
+  const desativar = async () => {
+    setOcupado(true);
+    await avisos.desativar(token);
+    try { localStorage.removeItem(CHAVE_PUSH); } catch (e) { /* segue */ }
+    setToken(""); setOcupado(false); notify("Avisos desativados neste aparelho.");
+  };
+
+  return (
+    <div className="card">
+      <div className="card-h" style={{ marginBottom: 6 }}><h2>Avisos no celular</h2>{token ? <small>ativados</small> : null}</div>
+      {token ? (
+        <>
+          <p style={{ margin: "0 0 10px", color: "var(--ink-2)" }}>Este aparelho recebe uma notificação no dia de cada lembrete de negociação, por volta das 9h.</p>
+          <button type="button" className="xbtn" disabled={ocupado} onClick={desativar}>Desativar neste aparelho</button>
+        </>
+      ) : pode === false ? (
+        <p className="hint" style={{ margin: 0 }}>Este navegador não recebe notificações. No iPhone, instale o app na tela inicial (Compartilhar → Adicionar à Tela de Início) e abra por lá.</p>
+      ) : (
+        <>
+          <p style={{ margin: "0 0 10px", color: "var(--ink-2)" }}>Receba uma notificação no dia de cada lembrete de negociação, mesmo com o app fechado.</p>
+          <button type="button" className="btn" disabled={ocupado || pode === null} onClick={ativar}>{ocupado ? "Ativando…" : "Ativar avisos neste aparelho"}</button>
+          <p className="hint" style={{ marginTop: 10 }}>Para avisar, só a <b>data</b> dos lembretes fica legível na nuvem. O aviso não mostra credor nem valor, e todo o resto continua embaralhado.</p>
+        </>
+      )}
     </div>
   );
 }

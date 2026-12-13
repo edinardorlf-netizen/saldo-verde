@@ -2,7 +2,7 @@
    - Arquivos do próprio site: tenta a rede primeiro (pega atualizações) e usa o cache sem internet.
    - Fontes do Google: cache primeiro.
    - Qualquer outra coisa (como o banco de dados dos grupos) passa direto, sem cache. */
-const CACHE = "saldo-verde-v11";
+const CACHE = "saldo-verde-v12";
 const CORE = ["./", "index.html", "app.js", "config.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
@@ -45,4 +45,26 @@ self.addEventListener("fetch", (e) => {
       )
     );
   }
+});
+
+/* ---------- Avisos (push) ----------
+   O aviso chega do Firebase Cloud Messaging já com título e texto genéricos. */
+self.addEventListener("push", (e) => {
+  let p = {};
+  try { p = e.data ? e.data.json() : {}; } catch (err) { p = {}; }
+  const n = p.notification || {};
+  e.waitUntil(self.registration.showNotification(n.title || "Saldo Verde", {
+    body: n.body || "Você tem um lembrete no Saldo Verde.",
+    icon: n.icon || "icons/icon-192.png", badge: "icons/icon-192.png", tag: n.tag || "saldo-verde",
+  }));
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((cs) => {
+      const aberto = cs.find((c) => c.url.startsWith(self.registration.scope));
+      return aberto ? aberto.focus() : self.clients.openWindow(self.registration.scope);
+    })
+  );
 });

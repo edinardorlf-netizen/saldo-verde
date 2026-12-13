@@ -163,6 +163,20 @@ service cloud.firestore {
       allow delete: if ehDono();
     }
 
+    // ---------- Avisos no celular: datas dos lembretes de negociação e aparelhos que recebem ----------
+    // Único dado pessoal legível: só datas (AAAA-MM-DD), sem credor, valor ou texto. Só o dono lê e grava.
+    // O envio é feito por uma rotina com conta de serviço (scripts/enviar-lembretes.mjs), que não passa por estas regras.
+    match /avisos/{dono} {
+      function ehDono() { return logado() && uid() == dono; }
+      function avisosOk(d) {
+        return d.keys().hasOnly(['tokens', 'datas', 'atualizado_em'])
+          && (!('tokens' in d) || (d.tokens is list && d.tokens.size() <= 10))
+          && (!('datas' in d) || (d.datas is list && d.datas.size() <= 60));
+      }
+      allow read, delete: if ehDono();
+      allow create, update: if ehDono() && avisosOk(request.resource.data);
+    }
+
     // ---------- Sugestões: qualquer um envia, ninguém lê pelo app ----------
     match /feedback/{fid} {
       allow create: if (request.resource.data.user_id == null || (logado() && request.resource.data.user_id == uid()))

@@ -11,5 +11,7 @@ window.SALDO_VERDE_CONFIG = {
     storageBucket: "saldo-verde-2c951.firebasestorage.app",
     messagingSenderId: "330040410136",
     appId: "1:330040410136:web:5db727359754c6403e036d"
-  }
+  },
+  /* chave pública de push da Web (Firebase → Configurações → Cloud Messaging → Certificados push da Web) */
+  vapidKey: "BJX2v0sSlq6fdL9anQLMnwsQRM1Sf3Bo2ukqS51SCs4sWnDGqs_fhrf4kfDcrtwDG9j9cuoERWS1-hIO4psAp74"
 };
