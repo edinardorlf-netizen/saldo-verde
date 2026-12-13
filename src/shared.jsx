@@ -53,6 +53,8 @@ export const Icon = ({ name, size = 20 }) => {
     share: <><path d="M12 15V3M8 7l4-4 4 4" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" /></>,
     swap: <><path d="M7 4 3 8l4 4M3 8h14" /><path d="m17 20 4-4-4-4M21 16H7" /></>,
     logout: <><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 17l5-5-5-5M15 12H4" /></>,
+    chart: <><path d="M4 5v14h16" /><path d="m8 15 3-4 3 2 4-6" /></>,
+    scale: <><path d="M12 4v16M8 20h8M5 7h14" /><path d="M5 7 2.5 13a2.7 2.7 0 0 0 5 0L5 7ZM19 7l-2.5 6a2.7 2.7 0 0 0 5 0L19 7Z" /></>,
     cloud: <path d="M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6.2 9.3 4.4 4.4 0 0 0 7 18Z" />,
   }[name];
   return (

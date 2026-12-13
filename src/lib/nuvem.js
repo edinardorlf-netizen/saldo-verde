@@ -20,6 +20,7 @@ import { initializeApp } from "firebase/app";
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile,
   sendPasswordResetEmail, updatePassword, signOut, connectAuthEmulator,
+  GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult,
 } from "firebase/auth";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
@@ -70,6 +71,11 @@ function traduz(e) {
     "auth/missing-email": "invalid email",
     "auth/network-request-failed": "Failed to fetch",
     "auth/too-many-requests": "too many requests",
+    "auth/popup-closed-by-user": "login cancelado",
+    "auth/cancelled-popup-request": "login cancelado",
+    "auth/operation-not-allowed": "provedor desativado",
+    "auth/unauthorized-domain": "dominio nao autorizado",
+    "auth/account-exists-with-different-credential": "conta com outro metodo",
     "auth/requires-recent-login": "Por segurança, saia e entre de novo antes de trocar a senha.",
     "permission-denied": "permission denied",
     "unavailable": "Failed to fetch",
@@ -78,7 +84,8 @@ function traduz(e) {
 }
 
 /* ---------- login ---------- */
-const sessao = (u) => (u ? { user: { id: u.uid, email: u.email, user_metadata: { name: u.displayName || "" } } } : null);
+/* temSenha: a conta entra com e-mail e senha (e não só pelo Google) */
+const sessao = (u) => (u ? { user: { id: u.uid, email: u.email, temSenha: (u.providerData || []).some((p) => p.providerId === "password"), user_metadata: { name: u.displayName || "" } } } : null);
 
 const authApi = {
   async getSession() {
@@ -109,6 +116,23 @@ const authApi = {
   async updateUser({ password }) {
     try { await updatePassword(auth.currentUser, password); return ok({}); }
     catch (e) { return falha(e); }
+  },
+  /* Entrar com a conta Google. Abre uma janela; se o navegador bloquear, usa redirecionamento. */
+  async signInWithGoogle() {
+    const provedor = new GoogleAuthProvider();
+    provedor.setCustomParameters({ prompt: "select_account" });
+    try { const r = await signInWithPopup(auth, provedor); return ok({ session: sessao(r.user) }); }
+    catch (e) {
+      const c = (e && e.code) || "";
+      if (c === "auth/popup-blocked" || c === "auth/operation-not-supported-in-this-environment") {
+        try { await signInWithRedirect(auth, provedor); return ok({ session: null, redirecionando: true }); } catch (e2) { return falha(e2); }
+      }
+      return falha(e);
+    }
+  },
+  /* Depois de voltar do redirecionamento do Google: devolve o erro, se houve. */
+  async redirectResult() {
+    try { await getRedirectResult(auth); return ok({}); } catch (e) { return falha(e); }
   },
   async signOut() { try { await signOut(auth); } catch (e) { /* ignora */ } return ok({}); },
 };
@@ -462,6 +486,9 @@ function channel() {
   };
   return ch;
 }
+
+/* Acesso direto ao Firebase para o cofre dos dados pessoais (src/cofre/navegador.js). */
+export const fb = { auth, db };
 
 export const sb = auth && db
   ? { auth: authApi, from, rpc, channel, removeChannel: (ch) => ch && ch._off && ch._off() }

@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "saldo-verde", "runtimeExecutable": "npx", "runtimeArgs": ["esbuild", "--servedir=.", "--serve=5173"], "port": 5173 }
+  ]
+}

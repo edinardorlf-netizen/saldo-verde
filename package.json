@@ -5,7 +5,8 @@
   "description": "Controle financeiro pessoal com grupos compartilhados (casa e viagem).",
   "scripts": {
     "build:licitacoes": "esbuild licitacoes/src/main.jsx --bundle --minify --format=iife --target=es2018 --define:process.env.NODE_ENV='\"production\"' --outfile=licitacoes/app.js",
-    "build": "esbuild src/main.jsx --bundle --minify --format=iife --target=es2020 --define:process.env.NODE_ENV='\"production\"' --outfile=app.js"
+    "build": "esbuild src/main.jsx --bundle --minify --format=iife --target=es2020 --define:process.env.NODE_ENV='\"production\"' --outfile=app.js",
+    "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
     "@supabase/supabase-js": "2.49.4",

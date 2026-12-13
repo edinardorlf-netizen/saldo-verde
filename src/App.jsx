@@ -1,15 +1,23 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   MONTHS, MS, pad, ym, todayStr, addM, monthIdx, yearOf, monthLabel, shortMonth,
   r2, sum, brl, brlShort, uid, fmtDate, parseMoney, Icon, HBar, ConfirmX,
 } from "./shared.jsx";
 import { GroupsSection } from "./groups.jsx";
 import { FeedbackButton } from "./feedback.jsx";
+import { DividasSection } from "./dividas/Dividas.jsx";
+import { InvestimentosSection } from "./investimentos/Investimentos.jsx";
+import { Portao } from "./Portao.jsx";
+import { parcelasPrevistas, sugerirDivisao, registrar as registrarPagamento, desfazer as desfazerPagamento, pularMes as pularMesDaDivida, CATEGORIA as CAT_DIVIDAS } from "./dividas/motor/pagamentos.mjs";
+import { registrarRetrato, retrato, desfazerMovimento, movimentosDoMes } from "./investimentos/motor/investimentos.mjs";
+import { criarSincronia } from "./cofre/sincronia.mjs";
+import { nuvemDoCofre, cacheDoCofre } from "./cofre/navegador.js";
 
 /* ============================================================
    Saldo Verde — controle financeiro pessoal
    React + hooks (useState/useEffect), gráficos em SVG puro,
-   CSS em template string, dados persistidos em localStorage.
+   CSS em template string. Os dados ficam na nuvem, cifrados no
+   aparelho antes de subir (src/cofre), com cópia cifrada local.
    ============================================================ */
 
 const STORAGE_KEY = "saldo-verde-v1";
@@ -34,10 +42,12 @@ const CATS = {
     { id: "compras", emoji: "🛍️", name: "Compras" },
     { id: "assinaturas", emoji: "📱", name: "Assinaturas" },
     { id: "viagem", emoji: "✈️", name: "Viagem" },
+    { id: "dividas", emoji: "⚖️", name: "Dívidas" },
     { id: "outros-g", emoji: "📦", name: "Outros gastos" },
   ],
 };
-const ALL_CATS = [...CATS.receita, ...CATS.gasto];
+/* "investimentos" não é gasto nem receita: só aparece nos aportes e resgates vindos da aba Investimentos */
+const ALL_CATS = [...CATS.receita, ...CATS.gasto, { id: "investimentos", emoji: "📈", name: "Investimentos" }];
 const catOf = (id) => ALL_CATS.find((c) => c.id === id) || { emoji: "📦", name: "Outros" };
 const NEEDS = ["moradia", "mercado", "transporte", "saude", "educacao"];
 
@@ -80,19 +90,61 @@ function expandInstallments(purchases) {
   return out;
 }
 
-/* ---------- Persistência ---------- */
-function useStored(key, init) {
-  const [value, setValue] = useState(() => {
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw) return JSON.parse(raw);
-    } catch (e) { /* armazenamento indisponível */ }
-    return typeof init === "function" ? init() : init;
-  });
+/* ---------- Persistência: nuvem cifrada ---------- */
+const ESTADOS = {
+  salvo: { txt: "Salvo na nuvem", cls: "ok" },
+  salvando: { txt: "Salvando…", cls: "" },
+  pendente: { txt: "Sem conexão: será enviado quando a internet voltar", cls: "warn" },
+  erro: { txt: "Não foi possível ler os dados da nuvem", cls: "bad" },
+};
+
+const completar = (d) => ({ ...EMPTY, ...(d || {}), tx: (d && d.tx) || [], rec: (d && d.rec) || [], cards: (d && d.cards) || [], purchases: (d && d.purchases) || [], debts: (d && d.debts) || [], debtPays: (d && d.debtPays) || [], invest: (d && d.invest) || [], goals: (d && d.goals) || [] });
+
+/* Dados que este aparelho guardava antes de existir login (sem proteção). */
+function dadosAntigosDoAparelho() {
+  try { const raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+}
+
+/* Carrega os dados da conta, mantém a nuvem em dia e recebe o que outros aparelhos mudarem.
+   Devolve [dados, setDados, estado, erro]; dados é null enquanto carrega. */
+function useDadosNaNuvem(conta) {
+  const [data, setData] = useState(null);
+  const [estado, setEstado] = useState("salvando");
+  const [erro, setErro] = useState("");
+  const [tentativa, setTentativa] = useState(0);
+  const sinc = useRef(null);
+
   useEffect(() => {
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignora */ }
-  }, [key, value]);
-  return [value, setValue];
+    let vivo = true;
+    setErro("");
+    const antigos = dadosAntigosDoAparelho();
+    const s = criarSincronia({
+      uid: conta.uid, chave: conta.chave, nuvem: nuvemDoCofre(conta.uid), cache: cacheDoCofre(conta.uid),
+      aoMudar: (d) => { if (vivo) setData(completar(d)); },
+      aoEstado: (e) => { if (vivo) setEstado(e); },
+    });
+    sinc.current = s;
+    s.iniciar(() => antigos || makeSample()).then(async (r) => {
+      if (!vivo) return;
+      setData(completar(r.dados));
+      /* Os dados antigos, sem proteção, só saem do aparelho depois de confirmados na nuvem.
+         Se a conta já tinha dados, os antigos só são apagados quando eram apenas os exemplos. */
+      if (antigos && (r.nova ? await s.descarregar() : antigos.sample)) {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* ignora */ }
+      }
+    }).catch((e) => { if (vivo) setErro((e && e.message) || "Não foi possível carregar seus dados."); });
+
+    const voltou = () => s.tentarDeNovo();
+    const saiu = () => { if (document.visibilityState === "hidden") s.descarregar(); };
+    window.addEventListener("online", voltou);
+    document.addEventListener("visibilitychange", saiu);
+    return () => { vivo = false; sinc.current = null; s.parar(); window.removeEventListener("online", voltou); document.removeEventListener("visibilitychange", saiu); };
+  }, [conta.uid, conta.chave, tentativa]);
+
+  useEffect(() => { if (data && sinc.current) sinc.current.definir(data); }, [data]);
+
+  const sair = async () => { if (sinc.current) await sinc.current.descarregar(); return conta.sair(); };
+  return { data, setData, estado, erro, tentarDeNovo: () => setTentativa((n) => n + 1), sair, pendente: () => !!sinc.current && sinc.current.estado() !== "salvo" };
 }
 
 /* ---------- Dados de exemplo (marcados como exemplo) ---------- */
@@ -148,7 +200,7 @@ function makeSample() {
   return { tx, rec, cards, purchases, goal: 1000, sample: true };
 }
 
-const EMPTY = { tx: [], rec: [], cards: [], purchases: [], goal: 1000, sample: false };
+const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], debtNegs: [], netWorth: [], invest: [], goals: [], goal: 1000, sample: false };
 
 /* ---------- Contas previstas e repetições ---------- */
 const daysIn = (m) => new Date(yearOf(m), monthIdx(m) + 1, 0).getDate();
@@ -180,6 +232,16 @@ function virtualOccurrences(rules, tx, fromM, toM) {
   return out;
 }
 
+/* Parcelas das dívidas (aba Dívidas) como contas a pagar ainda não pagas. */
+function debtBills(data, fromM, toM) {
+  return parcelasPrevistas(data.debts, data.debtPays, fromM, toM).map((p) => ({
+    id: `d-${p.dividaId}-${p.mes}`, virtual: true, debtId: p.dividaId, debtMonth: p.mes, type: "gasto",
+    desc: `Dívida: ${p.credor}`, amount: p.valorCent / 100, cat: CAT_DIVIDAS, date: p.data, status: "previsto",
+  }));
+}
+/* Tudo o que está previsto sem ser um lançamento: contas que se repetem e parcelas de dívidas. */
+const pendingVirtual = (data, fromM, toM) => [...virtualOccurrences(data.rec, data.tx, fromM, toM), ...debtBills(data, fromM, toM)];
+
 function dueLabel(date) {
   const t = todayStr();
   if (date < t) return { cls: "late", txt: `Atrasada desde ${fmtDate(date).slice(0, 5)}` };
@@ -190,7 +252,7 @@ function dueLabel(date) {
 
 /* ---------- Estatísticas ---------- */
 function monthStats(data, inst, m) {
-  const all = [...data.tx.filter((t) => t.date.slice(0, 7) === m), ...virtualOccurrences(data.rec, data.tx, m, m)];
+  const all = [...data.tx.filter((t) => t.date.slice(0, 7) === m), ...pendingVirtual(data, m, m)];
   const tx = all.filter(isPaid);
   const pend = all.filter((t) => !isPaid(t));
   const parcelas = inst.filter((i) => i.month === m);
@@ -199,21 +261,36 @@ function monthStats(data, inst, m) {
   const recPend = sum(pend.filter((t) => t.type === "receita"));
   const gastoPend = sum(pend.filter((t) => t.type === "gasto"));
   const parc = sum(parcelas);
-  const saldo = r2(rec - vista - parc);
-  return { all, tx, pend, parcelas, rec, vista, parc, recPend, gastoPend, gasto: r2(vista + parc), saldo, saldoPrev: r2(saldo + recPend - gastoPend) };
+  /* aportes saem da conta e resgates voltam, mas não contam como gasto nem como receita */
+  const mov = movimentosDoMes(tx);
+  const aportes = mov.aportesCent / 100, resgates = mov.resgatesCent / 100;
+  const saldo = r2(rec - vista - parc - aportes + resgates);
+  return { all, tx, pend, parcelas, rec, vista, parc, aportes, resgates, recPend, gastoPend, gasto: r2(vista + parc), saldo, saldoPrev: r2(saldo + recPend - gastoPend) };
 }
 
 /* Ações sobre contas previstas, compartilhadas por Visão Geral, Lançar e Histórico. */
 function billActions(setData) {
+  /* parcela de dívida: vira um pagamento (juros primeiro, o resto abate o saldo) */
+  const payDebt = (item, amount) => {
+    const ids = { id: uid(), txId: uid(), hoje: todayStr() };
+    setData((d) => {
+      const divida = (d.debts || []).find((x) => x.id === item.debtId);
+      if (!divida) return d;
+      const valorCent = Math.round(amount * 100);
+      let { jurosCent, principalCent } = sugerirDivisao(divida, valorCent);
+      if (principalCent > divida.saldoCent) { principalCent = divida.saldoCent; jurosCent = valorCent - principalCent; }
+      return registrarPagamento(d, divida.id, { valorCent, jurosCent, data: ids.hoje, mesRef: item.debtMonth }, ids);
+    });
+  };
   return {
-    pay: (item, amount) => setData((d) => (item.virtual
+    pay: (item, amount) => (item.debtId ? payDebt(item, amount) : setData((d) => (item.virtual
       ? { ...d, tx: [...d.tx, { id: uid(), type: item.type, desc: item.desc, amount, cat: item.cat, date: item.date, status: "pago", paidDate: todayStr(), recurId: item.recurId, recurMonth: item.recurMonth }] }
-      : { ...d, tx: d.tx.map((t) => (t.id === item.id ? { ...t, amount, status: "pago", paidDate: todayStr() } : t)) })),
-    skip: (item) => setData((d) => ({ ...d, rec: (d.rec || []).map((r) => (r.id === item.recurId ? { ...r, skipped: [...(r.skipped || []), item.recurMonth] } : r)) })),
-    undo: (t) => setData((d) => (t.recurId
+      : { ...d, tx: d.tx.map((t) => (t.id === item.id ? { ...t, amount, status: "pago", paidDate: todayStr() } : t)) }))),
+    skip: (item) => setData((d) => (item.debtId ? pularMesDaDivida(d, item.debtId, item.debtMonth) : { ...d, rec: (d.rec || []).map((r) => (r.id === item.recurId ? { ...r, skipped: [...(r.skipped || []), item.recurMonth] } : r)) })),
+    undo: (t) => setData((d) => (t.debtPayId ? desfazerPagamento(d, t.debtPayId) : t.recurId
       ? { ...d, tx: d.tx.filter((x) => x.id !== t.id) }
       : { ...d, tx: d.tx.map((x) => (x.id === t.id ? { ...x, status: "previsto", paidDate: undefined } : x)) })),
-    remove: (t) => setData((d) => ({ ...d, tx: d.tx.filter((x) => x.id !== t.id) })),
+    remove: (t) => setData((d) => (t.debtPayId ? desfazerPagamento(d, t.debtPayId) : { ...d, tx: d.tx.filter((x) => x.id !== t.id) })),
   };
 }
 
@@ -270,6 +347,10 @@ button{cursor:pointer}
 .nav svg{flex:none}
 .side-foot{margin-top:auto;font-size:12px;color:var(--muted);padding:12px;border-radius:12px;background:var(--green-tint);border:1px solid var(--green-soft)}
 .side-foot b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px}
+.side-foot .feito{display:block;margin-top:8px;padding-top:8px;border-top:1px solid var(--green-soft)}
+.side-foot .feito b{display:inline;font-size:12px;margin:0}
+.conta-por{flex-basis:100%;text-align:center;margin-top:4px}
+.conta-por b{color:var(--ink-2)}
 
 .main{margin-left:236px;padding-block:28px 96px;padding-left:max(32px, env(safe-area-inset-left,0px));padding-right:max(32px, env(safe-area-inset-right,0px));max-width:1440px}
 .top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:24px}
@@ -340,7 +421,7 @@ button{cursor:pointer}
 .ccard.add::before,.ccard.add::after{display:none}
 
 /* Ações rápidas */
-.quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}
+.quick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:16px}
 @media (max-width:560px){.quick{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .quick button{border:1px solid var(--line);background:var(--surface);border-radius:12px;padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:6px;font-weight:600;font-size:12.5px;color:var(--ink-2);transition:border-color .15s, background .15s}
 .quick button:hover{border-color:#B9DEC9;background:var(--green-tint)}
@@ -463,6 +544,15 @@ button{cursor:pointer}
 .split-row b{font-variant-numeric:tabular-nums;font-weight:600}
 .eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.08em;font-weight:700;color:var(--green-ink)}
 
+.conta{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.conta-st{display:inline-flex;align-items:center;gap:7px;font-weight:600}
+.conta-st .dot{background:var(--muted)}
+.conta-st.ok{color:var(--green-ink)}.conta-st.ok .dot{background:var(--green)}
+.conta-st.warn{color:var(--amber)}.conta-st.warn .dot{background:var(--amber)}
+.conta-st.bad{color:var(--red)}.conta-st.bad .dot{background:var(--red)}
+.conta-em{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conta .btn.warn{border-color:#F3DFB5;background:var(--amber-soft);color:#6B4A12;height:auto;min-height:36px;padding:8px 12px;white-space:normal;text-align:left}
+.pt-load{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;color:var(--muted)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom,0px));background:var(--ink);color:#fff;padding:11px 18px;border-radius:12px;font-weight:600;box-shadow:0 10px 30px rgba(0,0,0,.2);z-index:50;display:flex;gap:8px;align-items:center}
 @media (max-width:860px){.toast{bottom:calc(136px + env(safe-area-inset-bottom,0px))}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -476,8 +566,10 @@ const TABS = [
   { id: "launch", label: "Lançar", short: "Lançar", icon: "plus", title: "Lançar", sub: "Registre receitas, gastos e compras no cartão" },
   { id: "cards", label: "Cartões", short: "Cartões", icon: "card", title: "Cartões", sub: "Limites, cores e parcelas futuras de cada cartão" },
   { id: "history", label: "Histórico", short: "Histórico", icon: "list", title: "Histórico", sub: "Tudo o que entrou e saiu no mês selecionado" },
+  { id: "debts", label: "Dívidas", short: "Dívidas", icon: "scale", title: "Sair das dívidas", sub: "Coloque todas as dívidas no papel para montar um plano", noMonth: true },
+  { id: "invest", label: "Investimentos", short: "Investir", icon: "chart", title: "Investimentos e metas", sub: "Veja quanto você tem investido e programe suas metas", noMonth: true },
   { id: "groups", label: "Grupos", short: "Grupos", icon: "users", title: "Grupos", sub: "Despesas divididas com a família e em viagens", shared: true },
-  { id: "tips", label: "Dicas", short: "Dicas", icon: "bulb", title: "Dicas financeiras", sub: "Estratégias simples para organizar e fazer o dinheiro render" },
+  { id: "tips", label: "Dicas", short: "Dicas", icon: "bulb", title: "Dicas financeiras", sub: "Estratégias simples para organizar e fazer o dinheiro render", noMobile: true },
 ];
 
 /* ============================================================
@@ -627,7 +719,7 @@ function TxRow({ t, cards, onDelete, actions }) {
   const c = catOf(t.cat);
   const isInst = !!t.purchaseId;
   const card = isInst ? cards.find((k) => k.id === t.cardId) : null;
-  const income = t.type === "receita";
+  const income = t.type === "receita" || (t.type === "invest" && t.dir === "resgate");
   const pending = !isInst && !isPaid(t);
   const due = pending ? dueLabel(t.date) : null;
   return (
@@ -686,7 +778,7 @@ function Overview({ data, setData, inst, sel, go }) {
   const kpis = [
     { label: "Receitas", value: st.rec, values: series.map((s) => s.rec), color: "#0E9F5A", bg: "var(--green-soft)", icon: "up", d: delta(st.rec, prev.rec), sub: st.recPend > 0 ? `+ ${brl(st.recPend)} ainda a receber` : `${st.tx.filter((t) => t.type === "receita").length} entradas` },
     { label: "Gastos", value: st.gasto, values: series.map((s) => s.gasto), color: "#D64545", bg: "var(--red-soft)", icon: "down", d: delta(st.gasto, prev.gasto, true), sub: st.gastoPend > 0 ? `${brl(st.gastoPend)} ainda a pagar · ${brl(st.parc)} no cartão` : `${brl(st.vista)} à vista · ${brl(st.parc)} no cartão` },
-    { label: "Saldo", value: st.saldo, values: series.map((s) => s.saldo), color: "#1F3A5F", bg: "#E8EEF6", icon: "wallet", d: delta(st.saldo, prev.saldo), sub: st.pend.length ? `Previsto no fim do mês: ${brl(st.saldoPrev)}` : st.saldo >= 0 ? "Sobrou dinheiro no mês" : "Gastos acima das receitas" },
+    { label: "Saldo", value: st.saldo, values: series.map((s) => s.saldo), color: "#1F3A5F", bg: "#E8EEF6", icon: "wallet", d: delta(st.saldo, prev.saldo), sub: st.aportes > 0 || st.resgates > 0 ? [st.aportes > 0 ? `${brl(st.aportes)} foram para investimentos` : "", st.resgates > 0 ? `${brl(st.resgates)} resgatados` : ""].filter(Boolean).join(" · ") : st.pend.length ? `Previsto no fim do mês: ${brl(st.saldoPrev)}` : st.saldo >= 0 ? "Sobrou dinheiro no mês" : "Gastos acima das receitas" },
   ];
 
   /* categorias */
@@ -703,7 +795,8 @@ function Overview({ data, setData, inst, sel, go }) {
   const heavy = instNext > avgRec * 0.3 && avgRec > 0;
 
   /* meta */
-  const saved = Math.max(st.saldo, 0);
+  /* o que foi para investimentos também é economia do mês */
+  const saved = Math.max(r2(st.saldo + st.aportes - st.resgates), 0);
   const goalPct = data.goal ? Math.min(100, (saved / data.goal) * 100) : 0;
   const setGoal = (g) => setData((d) => ({ ...d, goal: Math.max(0, Math.round(g)) }));
 
@@ -717,7 +810,7 @@ function Overview({ data, setData, inst, sel, go }) {
   const limit = addDays(today, 30);
   const upcoming = [
     ...data.tx.filter((t) => t.status === "previsto"),
-    ...virtualOccurrences(data.rec, data.tx, addM(ym(new Date()), -12), limit.slice(0, 7)),
+    ...pendingVirtual(data, addM(ym(new Date()), -12), limit.slice(0, 7)),
   ].filter((t) => t.date <= limit).sort((a, b) => (a.date < b.date ? -1 : 1));
   const lateCount = upcoming.filter((t) => t.date < today).length;
   const upPay = sum(upcoming.filter((t) => t.type === "gasto"));
@@ -757,6 +850,9 @@ function Overview({ data, setData, inst, sel, go }) {
             <button onClick={() => go("launch", "gasto")}><span className="qi" style={{ background: "var(--red-soft)" }}>🧾</span>Novo gasto</button>
             <button onClick={() => go("launch", "cartao")}><span className="qi" style={{ background: "#E8EEF6" }}>💳</span>Compra no cartão</button>
             <button onClick={() => go("history")}><span className="qi" style={{ background: "var(--amber-soft)" }}>📋</span>Ver histórico</button>
+            <button onClick={() => go("debts")}><span className="qi" style={{ background: "var(--red-soft)" }}>⚖️</span>Minhas dívidas</button>
+            <button onClick={() => go("invest")}><span className="qi" style={{ background: "var(--green-soft)" }}>📈</span>Investimentos</button>
+            <button onClick={() => go("tips")}><span className="qi" style={{ background: "var(--green-soft)" }}>💡</span>Dicas</button>
           </div>
         </div>
 
@@ -766,7 +862,7 @@ function Overview({ data, setData, inst, sel, go }) {
           <div className="bar" role="progressbar" aria-valuenow={Math.round(goalPct)} aria-valuemin="0" aria-valuemax="100"><i style={{ width: `${goalPct}%` }} /></div>
           <p className="hint">
             {goalPct >= 100 ? "🎉 Meta batida! Considere transferir o excedente para sua reserva." :
-              st.saldo <= 0 ? "Neste mês os gastos superaram as receitas. Reveja as maiores categorias ao lado." :
+              saved <= 0 ? "Neste mês os gastos superaram as receitas. Reveja as maiores categorias ao lado." :
                 `Faltam ${brl(data.goal - saved)} para bater a meta · ${Math.round(goalPct)}% concluído`}
           </p>
           <div className="goal-ctl">
@@ -1189,7 +1285,7 @@ function History({ data, setData, inst, sel, notify }) {
     .sort((a, b) => (!isPaid(a) !== !isPaid(b) ? (isPaid(a) ? 1 : -1) : isPaid(a) ? (a.date < b.date ? 1 : -1) : (a.date < b.date ? -1 : 1)));
   const parcelas = [...st.parcelas].sort((a, b) => (a.date < b.date ? 1 : -1));
 
-  const delTx = (id) => { setData((d) => ({ ...d, tx: d.tx.filter((t) => t.id !== id) })); notify("Lançamento excluído"); };
+  const delTx = (id) => { setData((d) => { const t = d.tx.find((x) => x.id === id); return t && t.debtPayId ? desfazerPagamento(d, t.debtPayId) : t && t.type === "invest" ? desfazerMovimento(d, id) : { ...d, tx: d.tx.filter((x) => x.id !== id) }; }); notify("Lançamento excluído"); };
   const delPurchase = (pid) => { setData((d) => ({ ...d, purchases: d.purchases.filter((p) => p.id !== pid) })); notify("Compra e parcelas excluídas"); };
 
   const byCard = data.cards.map((c) => ({ c, v: sum(st.parcelas.filter((p) => p.cardId === c.id)) })).filter((x) => x.v > 0);
@@ -1223,6 +1319,8 @@ function History({ data, setData, inst, sel, notify }) {
                     {t.virtual ? <ConfirmX label="Pular" confirmLabel="Pular este mês?" onConfirm={() => { acts.skip(t); notify("Mês pulado"); }} />
                       : <ConfirmX onConfirm={() => delTx(t.id)} />}
                   </div>
+                ) : t.debtPayId ? (
+                  <ConfirmX label="Desfazer" confirmLabel="Desfazer o pagamento da dívida?" onConfirm={() => { acts.undo(t); notify("Pagamento desfeito. O saldo da dívida voltou."); }} />
                 ) : t.recurId ? (
                   <ConfirmX label="Desfazer" confirmLabel="Voltar para previsto?" onConfirm={() => { acts.undo(t); notify("Voltou para previsto"); }} />
                 ) : (
@@ -1374,8 +1472,33 @@ function Tips({ data, inst, sel }) {
 /* ============================================================
    App
    ============================================================ */
+/* Rodapé com a conta, o estado da sincronização e o botão de sair. */
+function ContaBar({ conta, nuvem }) {
+  const [confirma, setConfirma] = useState(false);
+  const e = ESTADOS[nuvem.estado] || ESTADOS.salvando;
+  const sair = () => { if (nuvem.pendente() && !confirma) { setConfirma(true); return; } nuvem.sair(); };
+  return (
+    <div className="conta">
+      <span className={`conta-st ${e.cls}`} role="status"><span className="dot" />{e.txt}</span>
+      <span className="conta-em">{conta.email}</span>
+      <button className={`btn ghost${confirma ? " warn" : ""}`} onClick={sair}>{confirma ? "Sair mesmo assim (o que falta sobe no próximo acesso)" : "Sair"}</button>
+      <span className="conta-por">Saldo Verde é um app da <b>Auraxis</b></span>
+    </div>
+  );
+}
+
 export default function App() {
-  const [data, setData] = useStored(STORAGE_KEY, makeSample);
+  return (
+    <>
+      <style>{css}</style>
+      <Portao>{(conta) => <AppLogado key={conta.uid} conta={conta} />}</Portao>
+    </>
+  );
+}
+
+function AppLogado({ conta }) {
+  const nuvem = useDadosNaNuvem(conta);
+  const { data, setData } = nuvem;
   const [tab, setTab] = useState(() => {
     try { return new URLSearchParams(location.search).get("convite") ? "groups" : "overview"; } catch (e) { return "overview"; }
   });
@@ -1394,8 +1517,24 @@ export default function App() {
     try { window.scrollTo(0, 0); } catch (e) { /* ignora */ }
   }, [tab]);
 
+  /* retrato do patrimônio do mês corrente, refeito quando investimentos ou dívidas mudam */
+  const invAtual = data && data.invest, dividasAtuais = data && data.debts;
+  useEffect(() => {
+    if (!data) return;
+    setData((d) => { const h = registrarRetrato(d.netWorth, ym(new Date()), retrato(d.invest, d.debts)); return h === (d.netWorth || []) || h === d.netWorth ? d : { ...d, netWorth: h }; });
+  }, [invAtual, dividasAtuais]);
+
+  if (!data) {
+    return (
+      <div className="pt-load">
+        {nuvem.erro
+          ? <div className="card" style={{ maxWidth: 420 }}><div className="empty"><b>Não foi possível abrir seus dados</b>{nuvem.erro}</div><div style={{ display: "flex", gap: 10, marginTop: 14 }}><button className="btn" style={{ flex: 1 }} onClick={nuvem.tentarDeNovo}>Tentar de novo</button><button className="btn ghost" style={{ height: 44 }} onClick={conta.sair}>Sair</button></div></div>
+          : <p role="status">Abrindo seus dados…</p>}
+      </div>
+    );
+  }
+
   const inst = expandInstallments(data.purchases || []);
-  if (!data.rec) data.rec = [];
   const go = (t, p = "") => { setPreset(p); setTab(t); };
   const meta = TABS.find((t) => t.id === tab);
   const cur = ym(new Date());
@@ -1406,12 +1545,13 @@ export default function App() {
     cards: <Cards data={data} setData={setData} inst={inst} sel={sel} notify={setToast} />,
     history: <History data={data} setData={setData} inst={inst} sel={sel} notify={setToast} />,
     tips: <Tips data={data} inst={inst} sel={sel} />,
+    invest: <InvestimentosSection data={data} setData={setData} notify={setToast} gastoMedio={r2([1, 2, 3].reduce((s, i) => s + monthStats(data, inst, addM(ym(new Date()), -i)).gasto, 0) / 3)} />,
+    debts: <DividasSection data={data} setData={setData} notify={setToast} rendaMes={(() => { const s = monthStats(data, inst, ym(new Date())); return r2(s.rec + s.recPend); })()} irParaLancar={() => go("launch")} />,
     groups: <GroupsSection sel={sel} setSel={setSel} notify={setToast} />,
   }[tab];
 
   return (
     <div className="app">
-      <style>{css}</style>
 
       <aside className="side">
         <div className="brand">
@@ -1435,8 +1575,9 @@ export default function App() {
           ))}
         </nav>
         <div className="side-foot">
-          <b>Seus dados, do seu jeito</b>
-          O controle pessoal fica só neste aparelho. Os grupos sincronizam pela nuvem.
+          <b>Seus dados, só seus</b>
+          Tudo é embaralhado neste aparelho antes de ir para a nuvem. Só você consegue ler.
+          <span className="feito">Um app da <b>Auraxis</b></span>
         </div>
       </aside>
 
@@ -1446,20 +1587,20 @@ export default function App() {
             <h1>{meta.title}</h1>
             <p>{meta.sub}</p>
           </div>
-          <div className="picker" aria-label="Selecionar mês">
+          {!meta.noMonth && <div className="picker" aria-label="Selecionar mês">
             <button onClick={() => setSel(addM(sel, -1))} aria-label="Mês anterior"><Icon name="left" size={18} /></button>
             <span className="lbl num">{monthLabel(sel)}</span>
             <button onClick={() => setSel(addM(sel, 1))} aria-label="Próximo mês"><Icon name="right" size={18} /></button>
             {sel !== cur && <button className="today" onClick={() => setSel(cur)}>Hoje</button>}
-          </div>
+          </div>}
         </header>}
 
-        {data.sample && tab !== "groups" && (
+        {data.sample && tab !== "groups" && tab !== "debts" && tab !== "invest" && (
           <div className="banner">
             <p>📝 Você está vendo <b>dados de exemplo</b> para explorar o app. Quando quiser, apague tudo e comece com seus próprios lançamentos.</p>
             <div className="btns">
               <button className={`btn sm${confirmClear ? " danger" : ""}`}
-                onClick={() => { if (confirmClear) { setData(EMPTY); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
+                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debtPlan: d.debtPlan, debtCheck: d.debtCheck, netWorth: d.netWorth || [], debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), debtNegs: (d.debtNegs || []).filter((r) => debts.some((x) => x.id === r.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
                 {confirmClear ? "Confirmar: apagar exemplos" : "Começar do zero"}
               </button>
               <button className="btn ghost" onClick={() => setData((d) => ({ ...d, sample: false }))}>Manter e ocultar aviso</button>
@@ -1468,10 +1609,12 @@ export default function App() {
         )}
 
         {body}
+
+        {tab !== "groups" && <ContaBar conta={conta} nuvem={nuvem} />}
       </main>
 
       <nav className="bnav" aria-label="Seções">
-        {TABS.map((t) => (
+        {TABS.filter((t) => !t.noMobile).map((t) => (
           <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => go(t.id)}>
             <Icon name={t.icon} size={21} />{t.short}
           </button>
