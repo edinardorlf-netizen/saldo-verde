@@ -222,3 +222,81 @@ export function compararComDividas(investimentos, dividas) {
     rendimento: base > 0 ? { taxaMes: Math.round(tm * 10000), rendePorMilCent: Math.round(tm * 100000) } : null,
   };
 }
+
+/* ---------------------------------------------------------------------
+   Aportes e resgates no controle do mês
+   Cada movimento vira um lançamento do tipo "invest" (não é gasto nem receita):
+     aporte  → o dinheiro sai da conta e vai para o investimento
+     resgate → o dinheiro volta do investimento para a conta
+   O lançamento guarda invId e invMoveCent (positivo = aporte) para poder desfazer.
+   --------------------------------------------------------------------- */
+export const TIPO_TX_INVEST = "invest";
+export const CATEGORIA_INVEST = "investimentos";
+
+/** Registra um aporte (delta > 0) ou resgate (delta < 0) e cria o lançamento do mês.
+    O resgate é limitado ao valor que o investimento tem hoje. */
+export function registrarMovimento(dados, invId, deltaCent, { txId, hoje } = {}) {
+  const inv = (dados.invest || []).find((i) => i.id === invId);
+  let d = inteiro(deltaCent) || 0;
+  if (!inv || d === 0) return dados;
+  if (d < 0) d = -Math.min(-d, inv.valorCent);
+  if (d === 0) return dados;
+  const tx = {
+    id: txId, type: TIPO_TX_INVEST, dir: d > 0 ? "aporte" : "resgate",
+    desc: d > 0 ? `Aporte em ${inv.nome}` : `Resgate de ${inv.nome}`,
+    amount: Math.abs(d) / 100, cat: CATEGORIA_INVEST, date: hoje, status: "pago", invId, invMoveCent: d,
+  };
+  return { ...dados, invest: dados.invest.map((i) => (i.id === invId ? movimentar(i, d) : i)), tx: [...(dados.tx || []), tx] };
+}
+
+/** Apaga o lançamento de um movimento e devolve o investimento ao que era (se ele ainda existir). */
+export function desfazerMovimento(dados, txId) {
+  const tx = (dados.tx || []).find((t) => t.id === txId);
+  if (!tx || tx.type !== TIPO_TX_INVEST) return dados;
+  return {
+    ...dados,
+    tx: dados.tx.filter((t) => t.id !== txId),
+    invest: (dados.invest || []).map((i) => (i.id === tx.invId ? movimentar(i, -(inteiro(tx.invMoveCent) || 0)) : i)),
+  };
+}
+
+/** Aportes e resgates (em centavos) de uma lista de lançamentos. */
+export function movimentosDoMes(lancamentos) {
+  const l = (lancamentos || []).filter((t) => t.type === TIPO_TX_INVEST);
+  const cent = (t) => Math.abs(inteiro(t.invMoveCent) || Math.round(t.amount * 100));
+  const aportesCent = somar(l.filter((t) => t.dir === "aporte").map(cent));
+  const resgatesCent = somar(l.filter((t) => t.dir === "resgate").map(cent));
+  return { aportesCent, resgatesCent, liquidoCent: aportesCent - resgatesCent };
+}
+
+/* ---------------------------------------------------------------------
+   Patrimônio líquido mês a mês
+   O app guarda um retrato por mês: { id: "AAAA-MM", investCent, dividasCent }.
+   O retrato do mês corrente é atualizado sempre que os investimentos ou as
+   dívidas mudam; os meses anteriores ficam como estavam no fim de cada mês.
+   Dívidas de exemplo e quitadas não entram.
+   --------------------------------------------------------------------- */
+export function retrato(investimentos, dividas) {
+  const investCent = somar((investimentos || []).map((i) => i.valorCent));
+  const dividasCent = somar((dividas || []).filter((d) => !d.exemplo && d.situacao !== "quitada").map((d) => d.saldoCent));
+  return { investCent, dividasCent };
+}
+
+/** Grava o retrato do mês. Devolve a MESMA lista se nada mudou (para não regravar à toa).
+    Não cria o primeiro retrato enquanto não houver investimento nem dívida. */
+export function registrarRetrato(historico, mes, r) {
+  const h = historico || [];
+  const atual = h.find((x) => x.id === mes);
+  if (atual && atual.investCent === r.investCent && atual.dividasCent === r.dividasCent) return h;
+  const zerado = r.investCent === 0 && r.dividasCent === 0;
+  if (!atual && h.length === 0 && zerado) return h;
+  if (atual && h.length === 1 && zerado) return []; /* só havia este mês e ele zerou: nada a acompanhar */
+  const novo = { id: mes, investCent: r.investCent, dividasCent: r.dividasCent };
+  return atual ? h.map((x) => (x.id === mes ? novo : x)) : [...h, novo];
+}
+
+/** Os últimos `n` retratos em ordem, com o patrimônio líquido e a variação sobre o mês anterior registrado. */
+export function evolucaoDoPatrimonio(historico, n = 12) {
+  const l = [...(historico || [])].sort((a, b) => (a.id < b.id ? -1 : 1)).map((x) => ({ mes: x.id, investCent: x.investCent, dividasCent: x.dividasCent, liquidoCent: x.investCent - x.dividasCent }));
+  return l.map((x, i) => ({ ...x, variacaoCent: i === 0 ? null : x.liquidoCent - l[i - 1].liquidoCent })).slice(-n);
+}

@@ -9,6 +9,7 @@ import { DividasSection } from "./dividas/Dividas.jsx";
 import { InvestimentosSection } from "./investimentos/Investimentos.jsx";
 import { Portao } from "./Portao.jsx";
 import { parcelasPrevistas, sugerirDivisao, registrar as registrarPagamento, desfazer as desfazerPagamento, pularMes as pularMesDaDivida, CATEGORIA as CAT_DIVIDAS } from "./dividas/motor/pagamentos.mjs";
+import { registrarRetrato, retrato, desfazerMovimento, movimentosDoMes } from "./investimentos/motor/investimentos.mjs";
 import { criarSincronia } from "./cofre/sincronia.mjs";
 import { nuvemDoCofre, cacheDoCofre } from "./cofre/navegador.js";
 
@@ -45,7 +46,8 @@ const CATS = {
     { id: "outros-g", emoji: "📦", name: "Outros gastos" },
   ],
 };
-const ALL_CATS = [...CATS.receita, ...CATS.gasto];
+/* "investimentos" não é gasto nem receita: só aparece nos aportes e resgates vindos da aba Investimentos */
+const ALL_CATS = [...CATS.receita, ...CATS.gasto, { id: "investimentos", emoji: "📈", name: "Investimentos" }];
 const catOf = (id) => ALL_CATS.find((c) => c.id === id) || { emoji: "📦", name: "Outros" };
 const NEEDS = ["moradia", "mercado", "transporte", "saude", "educacao"];
 
@@ -198,7 +200,7 @@ function makeSample() {
   return { tx, rec, cards, purchases, goal: 1000, sample: true };
 }
 
-const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], debtNegs: [], invest: [], goals: [], goal: 1000, sample: false };
+const EMPTY = { tx: [], rec: [], cards: [], purchases: [], debts: [], debtPays: [], debtNegs: [], netWorth: [], invest: [], goals: [], goal: 1000, sample: false };
 
 /* ---------- Contas previstas e repetições ---------- */
 const daysIn = (m) => new Date(yearOf(m), monthIdx(m) + 1, 0).getDate();
@@ -259,8 +261,11 @@ function monthStats(data, inst, m) {
   const recPend = sum(pend.filter((t) => t.type === "receita"));
   const gastoPend = sum(pend.filter((t) => t.type === "gasto"));
   const parc = sum(parcelas);
-  const saldo = r2(rec - vista - parc);
-  return { all, tx, pend, parcelas, rec, vista, parc, recPend, gastoPend, gasto: r2(vista + parc), saldo, saldoPrev: r2(saldo + recPend - gastoPend) };
+  /* aportes saem da conta e resgates voltam, mas não contam como gasto nem como receita */
+  const mov = movimentosDoMes(tx);
+  const aportes = mov.aportesCent / 100, resgates = mov.resgatesCent / 100;
+  const saldo = r2(rec - vista - parc - aportes + resgates);
+  return { all, tx, pend, parcelas, rec, vista, parc, aportes, resgates, recPend, gastoPend, gasto: r2(vista + parc), saldo, saldoPrev: r2(saldo + recPend - gastoPend) };
 }
 
 /* Ações sobre contas previstas, compartilhadas por Visão Geral, Lançar e Histórico. */
@@ -714,7 +719,7 @@ function TxRow({ t, cards, onDelete, actions }) {
   const c = catOf(t.cat);
   const isInst = !!t.purchaseId;
   const card = isInst ? cards.find((k) => k.id === t.cardId) : null;
-  const income = t.type === "receita";
+  const income = t.type === "receita" || (t.type === "invest" && t.dir === "resgate");
   const pending = !isInst && !isPaid(t);
   const due = pending ? dueLabel(t.date) : null;
   return (
@@ -773,7 +778,7 @@ function Overview({ data, setData, inst, sel, go }) {
   const kpis = [
     { label: "Receitas", value: st.rec, values: series.map((s) => s.rec), color: "#0E9F5A", bg: "var(--green-soft)", icon: "up", d: delta(st.rec, prev.rec), sub: st.recPend > 0 ? `+ ${brl(st.recPend)} ainda a receber` : `${st.tx.filter((t) => t.type === "receita").length} entradas` },
     { label: "Gastos", value: st.gasto, values: series.map((s) => s.gasto), color: "#D64545", bg: "var(--red-soft)", icon: "down", d: delta(st.gasto, prev.gasto, true), sub: st.gastoPend > 0 ? `${brl(st.gastoPend)} ainda a pagar · ${brl(st.parc)} no cartão` : `${brl(st.vista)} à vista · ${brl(st.parc)} no cartão` },
-    { label: "Saldo", value: st.saldo, values: series.map((s) => s.saldo), color: "#1F3A5F", bg: "#E8EEF6", icon: "wallet", d: delta(st.saldo, prev.saldo), sub: st.pend.length ? `Previsto no fim do mês: ${brl(st.saldoPrev)}` : st.saldo >= 0 ? "Sobrou dinheiro no mês" : "Gastos acima das receitas" },
+    { label: "Saldo", value: st.saldo, values: series.map((s) => s.saldo), color: "#1F3A5F", bg: "#E8EEF6", icon: "wallet", d: delta(st.saldo, prev.saldo), sub: st.aportes > 0 || st.resgates > 0 ? [st.aportes > 0 ? `${brl(st.aportes)} foram para investimentos` : "", st.resgates > 0 ? `${brl(st.resgates)} resgatados` : ""].filter(Boolean).join(" · ") : st.pend.length ? `Previsto no fim do mês: ${brl(st.saldoPrev)}` : st.saldo >= 0 ? "Sobrou dinheiro no mês" : "Gastos acima das receitas" },
   ];
 
   /* categorias */
@@ -790,7 +795,8 @@ function Overview({ data, setData, inst, sel, go }) {
   const heavy = instNext > avgRec * 0.3 && avgRec > 0;
 
   /* meta */
-  const saved = Math.max(st.saldo, 0);
+  /* o que foi para investimentos também é economia do mês */
+  const saved = Math.max(r2(st.saldo + st.aportes - st.resgates), 0);
   const goalPct = data.goal ? Math.min(100, (saved / data.goal) * 100) : 0;
   const setGoal = (g) => setData((d) => ({ ...d, goal: Math.max(0, Math.round(g)) }));
 
@@ -856,7 +862,7 @@ function Overview({ data, setData, inst, sel, go }) {
           <div className="bar" role="progressbar" aria-valuenow={Math.round(goalPct)} aria-valuemin="0" aria-valuemax="100"><i style={{ width: `${goalPct}%` }} /></div>
           <p className="hint">
             {goalPct >= 100 ? "🎉 Meta batida! Considere transferir o excedente para sua reserva." :
-              st.saldo <= 0 ? "Neste mês os gastos superaram as receitas. Reveja as maiores categorias ao lado." :
+              saved <= 0 ? "Neste mês os gastos superaram as receitas. Reveja as maiores categorias ao lado." :
                 `Faltam ${brl(data.goal - saved)} para bater a meta · ${Math.round(goalPct)}% concluído`}
           </p>
           <div className="goal-ctl">
@@ -1279,7 +1285,7 @@ function History({ data, setData, inst, sel, notify }) {
     .sort((a, b) => (!isPaid(a) !== !isPaid(b) ? (isPaid(a) ? 1 : -1) : isPaid(a) ? (a.date < b.date ? 1 : -1) : (a.date < b.date ? -1 : 1)));
   const parcelas = [...st.parcelas].sort((a, b) => (a.date < b.date ? 1 : -1));
 
-  const delTx = (id) => { setData((d) => { const t = d.tx.find((x) => x.id === id); return t && t.debtPayId ? desfazerPagamento(d, t.debtPayId) : { ...d, tx: d.tx.filter((x) => x.id !== id) }; }); notify("Lançamento excluído"); };
+  const delTx = (id) => { setData((d) => { const t = d.tx.find((x) => x.id === id); return t && t.debtPayId ? desfazerPagamento(d, t.debtPayId) : t && t.type === "invest" ? desfazerMovimento(d, id) : { ...d, tx: d.tx.filter((x) => x.id !== id) }; }); notify("Lançamento excluído"); };
   const delPurchase = (pid) => { setData((d) => ({ ...d, purchases: d.purchases.filter((p) => p.id !== pid) })); notify("Compra e parcelas excluídas"); };
 
   const byCard = data.cards.map((c) => ({ c, v: sum(st.parcelas.filter((p) => p.cardId === c.id)) })).filter((x) => x.v > 0);
@@ -1511,6 +1517,13 @@ function AppLogado({ conta }) {
     try { window.scrollTo(0, 0); } catch (e) { /* ignora */ }
   }, [tab]);
 
+  /* retrato do patrimônio do mês corrente, refeito quando investimentos ou dívidas mudam */
+  const invAtual = data && data.invest, dividasAtuais = data && data.debts;
+  useEffect(() => {
+    if (!data) return;
+    setData((d) => { const h = registrarRetrato(d.netWorth, ym(new Date()), retrato(d.invest, d.debts)); return h === (d.netWorth || []) || h === d.netWorth ? d : { ...d, netWorth: h }; });
+  }, [invAtual, dividasAtuais]);
+
   if (!data) {
     return (
       <div className="pt-load">
@@ -1587,7 +1600,7 @@ function AppLogado({ conta }) {
             <p>📝 Você está vendo <b>dados de exemplo</b> para explorar o app. Quando quiser, apague tudo e comece com seus próprios lançamentos.</p>
             <div className="btns">
               <button className={`btn sm${confirmClear ? " danger" : ""}`}
-                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debtPlan: d.debtPlan, debtCheck: d.debtCheck, debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), debtNegs: (d.debtNegs || []).filter((r) => debts.some((x) => x.id === r.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
+                onClick={() => { if (confirmClear) { setData((d) => { const debts = (d.debts || []).filter((x) => !x.exemplo); return { ...EMPTY, debtPlan: d.debtPlan, debtCheck: d.debtCheck, netWorth: d.netWorth || [], debts, debtPays: (d.debtPays || []).filter((p) => debts.some((x) => x.id === p.dividaId)), debtNegs: (d.debtNegs || []).filter((r) => debts.some((x) => x.id === r.dividaId)), invest: d.invest || [], goals: d.goals || [] }; }); setConfirmClear(false); setToast("Pronto! Comece lançando sua primeira receita."); } else setConfirmClear(true); }}>
                 {confirmClear ? "Confirmar: apagar exemplos" : "Começar do zero"}
               </button>
               <button className="btn ghost" onClick={() => setData((d) => ({ ...d, sample: false }))}>Manter e ocultar aviso</button>

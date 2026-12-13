@@ -159,3 +159,65 @@ test("investimentos x dívidas: patrimônio e taxas lado a lado", async () => {
   const vazio = compararComDividas([], []);
   assert.deepEqual([vazio.patrimonioCent, vazio.divida, vazio.rendimento], [0, null, null]);
 });
+
+/* ---------- aportes e resgates no mês · patrimônio ---------- */
+import { registrarMovimento, desfazerMovimento, movimentosDoMes, retrato, registrarRetrato, evolucaoDoPatrimonio } from "../../src/investimentos/motor/investimentos.mjs";
+
+const DADOS = () => ({ tx: [{ id: "t0", type: "gasto", amount: 10, date: "2026-12-01" }], invest: [{ id: "i1", nome: "Reserva", tipo: "renda_fixa", valorCent: 100000, aplicadoCent: 90000 }] });
+
+test("aporte vira lançamento do tipo invest e soma no investimento", () => {
+  const d = registrarMovimento(DADOS(), "i1", 25050, { txId: "m1", hoje: "2026-12-13" });
+  assert.deepEqual([d.invest[0].valorCent, d.invest[0].aplicadoCent], [125050, 115050]);
+  assert.deepEqual(d.tx[1], { id: "m1", type: "invest", dir: "aporte", desc: "Aporte em Reserva", amount: 250.5, cat: "investimentos", date: "2026-12-13", status: "pago", invId: "i1", invMoveCent: 25050 });
+});
+
+test("resgate é limitado ao que existe; movimento zero ou sem investimento não faz nada", () => {
+  const d = registrarMovimento(DADOS(), "i1", -500000, { txId: "m1", hoje: "2026-12-13" });
+  assert.equal(d.invest[0].valorCent, 0);
+  assert.deepEqual([d.tx[1].dir, d.tx[1].amount, d.tx[1].invMoveCent, d.tx[1].desc], ["resgate", 1000, -100000, "Resgate de Reserva"]);
+  const base = DADOS();
+  assert.equal(registrarMovimento(base, "i1", 0, {}), base);
+  assert.equal(registrarMovimento(base, "nada", 100, {}), base);
+});
+
+test("desfazer devolve o investimento e apaga o lançamento", () => {
+  const antes = DADOS();
+  const d = desfazerMovimento(registrarMovimento(antes, "i1", -30000, { txId: "m1", hoje: "2026-12-13" }), "m1");
+  assert.deepEqual(d, antes);
+  assert.equal(desfazerMovimento(antes, "t0"), antes, "não mexe em lançamento comum");
+  const semInv = { ...registrarMovimento(antes, "i1", 100, { txId: "m2", hoje: "2026-12-13" }), invest: [] };
+  assert.deepEqual(desfazerMovimento(semInv, "m2").tx.map((t) => t.id), ["t0"], "investimento apagado: só remove o lançamento");
+});
+
+test("movimentos do mês", () => {
+  let d = registrarMovimento(DADOS(), "i1", 50000, { txId: "a", hoje: "2026-12-02" });
+  d = registrarMovimento(d, "i1", -20000, { txId: "b", hoje: "2026-12-03" });
+  assert.deepEqual(movimentosDoMes(d.tx), { aportesCent: 50000, resgatesCent: 20000, liquidoCent: 30000 });
+  assert.deepEqual(movimentosDoMes([]), { aportesCent: 0, resgatesCent: 0, liquidoCent: 0 });
+});
+
+test("retrato: soma investimentos e dívidas abertas que não são exemplo", () => {
+  const r = retrato([{ valorCent: 100 }, { valorCent: 250 }], [{ saldoCent: 70, situacao: "em_dia" }, { saldoCent: 999, situacao: "quitada" }, { saldoCent: 999, situacao: "em_dia", exemplo: true }]);
+  assert.deepEqual(r, { investCent: 350, dividasCent: 70 });
+});
+
+test("registrar retrato: cria, atualiza o mês e não regrava se igual", () => {
+  assert.deepEqual(registrarRetrato(undefined, "2026-12", { investCent: 0, dividasCent: 0 }), [], "não começa vazio");
+  const h1 = registrarRetrato([], "2026-12", { investCent: 100, dividasCent: 40 });
+  assert.deepEqual(h1, [{ id: "2026-12", investCent: 100, dividasCent: 40 }]);
+  assert.equal(registrarRetrato(h1, "2026-12", { investCent: 100, dividasCent: 40 }), h1);
+  const h2 = registrarRetrato(h1, "2026-12", { investCent: 150, dividasCent: 40 });
+  assert.deepEqual(h2, [{ id: "2026-12", investCent: 150, dividasCent: 40 }]);
+  assert.deepEqual(registrarRetrato(h2, "2026-12", { investCent: 0, dividasCent: 0 }), [], "único mês zerado some");
+  const h3 = registrarRetrato(h2, "2027-01", { investCent: 0, dividasCent: 0 });
+  assert.equal(h3.length, 2, "depois de começar, registra até o zero");
+});
+
+test("evolução: em ordem, com líquido e variação", () => {
+  const e = evolucaoDoPatrimonio([{ id: "2027-01", investCent: 300, dividasCent: 100 }, { id: "2026-12", investCent: 100, dividasCent: 400 }]);
+  assert.deepEqual(e, [
+    { mes: "2026-12", investCent: 100, dividasCent: 400, liquidoCent: -300, variacaoCent: null },
+    { mes: "2027-01", investCent: 300, dividasCent: 100, liquidoCent: 200, variacaoCent: 500 },
+  ]);
+  assert.equal(evolucaoDoPatrimonio(Array.from({ length: 15 }, (_, i) => ({ id: `20${10 + i}-01`, investCent: i, dividasCent: 0 }))).length, 12);
+});

@@ -3,7 +3,7 @@ import { Icon, ConfirmX, HBar, uid, todayStr, monthLabel } from "../shared.jsx";
 import { lerCentavos, lerTaxa, formatarCentavos as reais, centavosParaCampo, formatarTaxa, taxaParaCampo } from "../dividas/motor/dinheiro.mjs";
 import {
   TIPOS_INV, tipoInv, validarInvestimento, normalizarInvestimento, movimentar, resumoCarteira,
-  projetar, mesesParaMeta, validarMeta, normalizarMeta, analisarMeta, excluirMeta, compararComDividas, somaMes,
+  projetar, mesesParaMeta, validarMeta, normalizarMeta, analisarMeta, excluirMeta, compararComDividas, somaMes, registrarMovimento, evolucaoDoPatrimonio,
 } from "./motor/investimentos.mjs";
 
 /* ============================================================
@@ -16,6 +16,17 @@ import {
 const icss = `
 .iv-total{font-size:30px;font-weight:800;letter-spacing:-.025em;line-height:1.15}
 .iv-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:14px}
+.iv-pat-l{display:grid;grid-template-columns:48px 1fr auto;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--line-2);font-size:13px}
+.iv-pat-l:first-child{border-top:0}
+.iv-pat-l .m{color:var(--muted);font-weight:600}
+.iv-pat-l .b{height:8px;border-radius:99px;background:var(--line-2);overflow:hidden}
+.iv-pat-l .b i{display:block;height:100%;border-radius:99px;background:var(--green)}
+.iv-pat-l .b i.neg{background:var(--red)}
+.iv-pat-l .v{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.iv-pat-l .v.neg{color:var(--red)}
+.iv-pat-l .v small{display:block;font-size:11.5px;font-weight:600}
+.iv-pat-l .v small.pos{color:var(--green-ink)}
+.iv-pat-l .v small.neg{color:var(--red)}
 .iv-fact{background:var(--line-2);border-radius:12px;padding:10px 12px}
 .iv-fact span{display:block;font-size:12px;color:var(--muted);font-weight:500}
 .iv-fact b{font-size:16px;font-variant-numeric:tabular-nums}
@@ -151,7 +162,7 @@ function FormInvestimento({ inv, metas, onSalvar, onExcluir, onMovimentar, onVol
           <div className="field">
             <label htmlFor="iv-mov">Valor (R$)</label>
             <input id="iv-mov" className="input num" inputMode="decimal" value={mov} onChange={(e) => setMov(e.target.value)} placeholder="0,00" autoComplete="off" />
-            <p className="hint">Aporte soma ao valor de hoje e ao total aplicado. Resgate diminui os dois.</p>
+            <p className="hint">Aporte soma ao valor de hoje e ao total aplicado; resgate diminui os dois. O movimento entra no seu mês como investimento: mexe no saldo, mas não conta como gasto nem como receita. Para desfazer, apague-o no Histórico.</p>
           </div>
           <div className="iv-acts">
             <button type="button" className="btn" disabled={!movOk} onClick={() => { onMovimentar(inv, movCent); setMov(""); }}>Registrar aporte</button>
@@ -304,6 +315,34 @@ function Simulador({ inicialCent }) {
   );
 }
 
+/* ---------- Patrimônio líquido mês a mês ---------- */
+function Patrimonio({ historico }) {
+  const ev = evolucaoDoPatrimonio(historico, 12);
+  if (!ev.length) return null;
+  const maior = Math.max(1, ...ev.map((x) => Math.abs(x.liquidoCent)));
+  const ultimo = ev[ev.length - 1], primeiro = ev[0];
+  const total = ultimo.liquidoCent - primeiro.liquidoCent;
+  const curto = (m) => { const [nome, ano] = monthLabel(m).split(" "); return `${nome.slice(0, 3).toLowerCase()}/${ano.slice(2)}`; };
+  return (
+    <div className="card">
+      <div className="card-h" style={{ marginBottom: 6 }}><h2>Patrimônio mês a mês</h2><small>investimentos − dívidas</small></div>
+      {ev.length === 1
+        ? <p className="hint" style={{ margin: "0 0 10px" }}>O app começou a acompanhar neste mês. A cada mês que passar, uma nova linha aparece aqui.</p>
+        : <p style={{ margin: "0 0 10px", color: "var(--ink-2)" }}>Desde {monthLabel(primeiro.mes).toLowerCase()}, seu patrimônio {total >= 0 ? "cresceu" : "caiu"} <b className="num">{reais(Math.abs(total))}</b>.</p>}
+      <div className="iv-pat">
+        {ev.map((x) => (
+          <div className="iv-pat-l" key={x.mes}>
+            <span className="m">{curto(x.mes)}</span>
+            <span className="b"><i className={x.liquidoCent < 0 ? "neg" : ""} style={{ width: `${Math.max(2, Math.round((Math.abs(x.liquidoCent) * 100) / maior))}%` }} /></span>
+            <span className={`v${x.liquidoCent < 0 ? " neg" : ""}`}>{reais(x.liquidoCent)}{x.variacaoCent != null && x.variacaoCent !== 0 && <small className={x.variacaoCent > 0 ? "pos" : "neg"}>{x.variacaoCent > 0 ? "+" : "−"} {reais(Math.abs(x.variacaoCent))}</small>}</span>
+          </div>
+        ))}
+      </div>
+      <p className="hint" style={{ marginTop: 10 }}>Em {curto(ultimo.mes)}: {reais(ultimo.investCent)} investidos e {reais(ultimo.dividasCent)} em dívidas. O mês atual acompanha suas alterações; os anteriores ficam como estavam.</p>
+    </div>
+  );
+}
+
 /* ============================================================ */
 export function InvestimentosSection({ data, setData, notify, gastoMedio }) {
   const investimentos = data.invest || [];
@@ -325,7 +364,7 @@ export function InvestimentosSection({ data, setData, notify, gastoMedio }) {
           <FormInvestimento key={tela.id || "novo"} inv={inv} metas={metas} onVoltar={() => setTela(null)}
             onSalvar={(i) => { guardar("invest", i); setTela(null); notify(inv ? "Investimento atualizado." : "Investimento cadastrado."); }}
             onExcluir={(i) => { setData((d) => ({ ...d, invest: (d.invest || []).filter((x) => x.id !== i.id) })); setTela(null); notify("Investimento excluído."); }}
-            onMovimentar={(i, delta) => { setData((d) => ({ ...d, invest: (d.invest || []).map((x) => (x.id === i.id ? movimentar(x, delta) : x)) })); notify(delta > 0 ? "Aporte registrado." : "Resgate registrado."); }} />
+            onMovimentar={(i, delta) => { const ids = { txId: uid(), hoje: todayStr() }; setData((d) => registrarMovimento(d, i.id, delta, ids)); notify(delta > 0 ? "Aporte registrado. Ele aparece no seu mês como investimento." : "Resgate registrado. O valor voltou para o saldo do mês."); }} />
           <Aviso />
         </div>
       );
@@ -385,6 +424,8 @@ export function InvestimentosSection({ data, setData, notify, gastoMedio }) {
           </div>
         )}
       </div>
+
+      <Patrimonio historico={data.netWorth} />
 
       <div className="card">
         <div className="card-h"><h2>Minhas metas</h2><button className="btn sm" onClick={() => setTela({ tipo: "meta", id: null })}>+ Nova meta</button></div>
