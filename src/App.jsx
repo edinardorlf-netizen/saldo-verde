@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   MONTHS, MS, pad, ym, todayStr, addM, monthIdx, yearOf, monthLabel, shortMonth,
   r2, sum, brl, brlShort, uid, fmtDate, parseMoney, Icon, HBar, ConfirmX,
@@ -6,11 +6,15 @@ import {
 import { GroupsSection } from "./groups.jsx";
 import { FeedbackButton } from "./feedback.jsx";
 import { DividasSection } from "./dividas/Dividas.jsx";
+import { Portao } from "./Portao.jsx";
+import { criarSincronia } from "./cofre/sincronia.mjs";
+import { nuvemDoCofre, cacheDoCofre } from "./cofre/navegador.js";
 
 /* ============================================================
    Saldo Verde — controle financeiro pessoal
    React + hooks (useState/useEffect), gráficos em SVG puro,
-   CSS em template string, dados persistidos em localStorage.
+   CSS em template string. Os dados ficam na nuvem, cifrados no
+   aparelho antes de subir (src/cofre), com cópia cifrada local.
    ============================================================ */
 
 const STORAGE_KEY = "saldo-verde-v1";
@@ -81,19 +85,61 @@ function expandInstallments(purchases) {
   return out;
 }
 
-/* ---------- Persistência ---------- */
-function useStored(key, init) {
-  const [value, setValue] = useState(() => {
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw) return JSON.parse(raw);
-    } catch (e) { /* armazenamento indisponível */ }
-    return typeof init === "function" ? init() : init;
-  });
+/* ---------- Persistência: nuvem cifrada ---------- */
+const ESTADOS = {
+  salvo: { txt: "Salvo na nuvem", cls: "ok" },
+  salvando: { txt: "Salvando…", cls: "" },
+  pendente: { txt: "Sem conexão: será enviado quando a internet voltar", cls: "warn" },
+  erro: { txt: "Não foi possível ler os dados da nuvem", cls: "bad" },
+};
+
+const completar = (d) => ({ ...EMPTY, ...(d || {}), tx: (d && d.tx) || [], rec: (d && d.rec) || [], cards: (d && d.cards) || [], purchases: (d && d.purchases) || [], debts: (d && d.debts) || [] });
+
+/* Dados que este aparelho guardava antes de existir login (sem proteção). */
+function dadosAntigosDoAparelho() {
+  try { const raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+}
+
+/* Carrega os dados da conta, mantém a nuvem em dia e recebe o que outros aparelhos mudarem.
+   Devolve [dados, setDados, estado, erro]; dados é null enquanto carrega. */
+function useDadosNaNuvem(conta) {
+  const [data, setData] = useState(null);
+  const [estado, setEstado] = useState("salvando");
+  const [erro, setErro] = useState("");
+  const [tentativa, setTentativa] = useState(0);
+  const sinc = useRef(null);
+
   useEffect(() => {
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignora */ }
-  }, [key, value]);
-  return [value, setValue];
+    let vivo = true;
+    setErro("");
+    const antigos = dadosAntigosDoAparelho();
+    const s = criarSincronia({
+      uid: conta.uid, chave: conta.chave, nuvem: nuvemDoCofre(conta.uid), cache: cacheDoCofre(conta.uid),
+      aoMudar: (d) => { if (vivo) setData(completar(d)); },
+      aoEstado: (e) => { if (vivo) setEstado(e); },
+    });
+    sinc.current = s;
+    s.iniciar(() => antigos || makeSample()).then(async (r) => {
+      if (!vivo) return;
+      setData(completar(r.dados));
+      /* Os dados antigos, sem proteção, só saem do aparelho depois de confirmados na nuvem.
+         Se a conta já tinha dados, os antigos só são apagados quando eram apenas os exemplos. */
+      if (antigos && (r.nova ? await s.descarregar() : antigos.sample)) {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* ignora */ }
+      }
+    }).catch((e) => { if (vivo) setErro((e && e.message) || "Não foi possível carregar seus dados."); });
+
+    const voltou = () => s.tentarDeNovo();
+    const saiu = () => { if (document.visibilityState === "hidden") s.descarregar(); };
+    window.addEventListener("online", voltou);
+    document.addEventListener("visibilitychange", saiu);
+    return () => { vivo = false; sinc.current = null; s.parar(); window.removeEventListener("online", voltou); document.removeEventListener("visibilitychange", saiu); };
+  }, [conta.uid, conta.chave, tentativa]);
+
+  useEffect(() => { if (data && sinc.current) sinc.current.definir(data); }, [data]);
+
+  const sair = async () => { if (sinc.current) await sinc.current.descarregar(); return conta.sair(); };
+  return { data, setData, estado, erro, tentarDeNovo: () => setTentativa((n) => n + 1), sair, pendente: () => !!sinc.current && sinc.current.estado() !== "salvo" };
 }
 
 /* ---------- Dados de exemplo (marcados como exemplo) ---------- */
@@ -464,6 +510,15 @@ button{cursor:pointer}
 .split-row b{font-variant-numeric:tabular-nums;font-weight:600}
 .eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.08em;font-weight:700;color:var(--green-ink)}
 
+.conta{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.conta-st{display:inline-flex;align-items:center;gap:7px;font-weight:600}
+.conta-st .dot{background:var(--muted)}
+.conta-st.ok{color:var(--green-ink)}.conta-st.ok .dot{background:var(--green)}
+.conta-st.warn{color:var(--amber)}.conta-st.warn .dot{background:var(--amber)}
+.conta-st.bad{color:var(--red)}.conta-st.bad .dot{background:var(--red)}
+.conta-em{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conta .btn.warn{border-color:#F3DFB5;background:var(--amber-soft);color:#6B4A12;height:auto;min-height:36px;padding:8px 12px;white-space:normal;text-align:left}
+.pt-load{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;color:var(--muted)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom,0px));background:var(--ink);color:#fff;padding:11px 18px;border-radius:12px;font-weight:600;box-shadow:0 10px 30px rgba(0,0,0,.2);z-index:50;display:flex;gap:8px;align-items:center}
 @media (max-width:860px){.toast{bottom:calc(136px + env(safe-area-inset-bottom,0px))}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -1378,8 +1433,32 @@ function Tips({ data, inst, sel }) {
 /* ============================================================
    App
    ============================================================ */
+/* Rodapé com a conta, o estado da sincronização e o botão de sair. */
+function ContaBar({ conta, nuvem }) {
+  const [confirma, setConfirma] = useState(false);
+  const e = ESTADOS[nuvem.estado] || ESTADOS.salvando;
+  const sair = () => { if (nuvem.pendente() && !confirma) { setConfirma(true); return; } nuvem.sair(); };
+  return (
+    <div className="conta">
+      <span className={`conta-st ${e.cls}`} role="status"><span className="dot" />{e.txt}</span>
+      <span className="conta-em">{conta.email}</span>
+      <button className={`btn ghost${confirma ? " warn" : ""}`} onClick={sair}>{confirma ? "Sair mesmo assim (o que falta sobe no próximo acesso)" : "Sair"}</button>
+    </div>
+  );
+}
+
 export default function App() {
-  const [data, setData] = useStored(STORAGE_KEY, makeSample);
+  return (
+    <>
+      <style>{css}</style>
+      <Portao>{(conta) => <AppLogado key={conta.uid} conta={conta} />}</Portao>
+    </>
+  );
+}
+
+function AppLogado({ conta }) {
+  const nuvem = useDadosNaNuvem(conta);
+  const { data, setData } = nuvem;
   const [tab, setTab] = useState(() => {
     try { return new URLSearchParams(location.search).get("convite") ? "groups" : "overview"; } catch (e) { return "overview"; }
   });
@@ -1398,8 +1477,17 @@ export default function App() {
     try { window.scrollTo(0, 0); } catch (e) { /* ignora */ }
   }, [tab]);
 
+  if (!data) {
+    return (
+      <div className="pt-load">
+        {nuvem.erro
+          ? <div className="card" style={{ maxWidth: 420 }}><div className="empty"><b>Não foi possível abrir seus dados</b>{nuvem.erro}</div><div style={{ display: "flex", gap: 10, marginTop: 14 }}><button className="btn" style={{ flex: 1 }} onClick={nuvem.tentarDeNovo}>Tentar de novo</button><button className="btn ghost" style={{ height: 44 }} onClick={conta.sair}>Sair</button></div></div>
+          : <p role="status">Abrindo seus dados…</p>}
+      </div>
+    );
+  }
+
   const inst = expandInstallments(data.purchases || []);
-  if (!data.rec) data.rec = [];
   const go = (t, p = "") => { setPreset(p); setTab(t); };
   const meta = TABS.find((t) => t.id === tab);
   const cur = ym(new Date());
@@ -1416,7 +1504,6 @@ export default function App() {
 
   return (
     <div className="app">
-      <style>{css}</style>
 
       <aside className="side">
         <div className="brand">
@@ -1440,8 +1527,8 @@ export default function App() {
           ))}
         </nav>
         <div className="side-foot">
-          <b>Seus dados, do seu jeito</b>
-          O controle pessoal fica só neste aparelho. Os grupos sincronizam pela nuvem.
+          <b>Seus dados, só seus</b>
+          Tudo é embaralhado neste aparelho antes de ir para a nuvem. Só você consegue ler.
         </div>
       </aside>
 
@@ -1473,6 +1560,8 @@ export default function App() {
         )}
 
         {body}
+
+        {tab !== "groups" && <ContaBar conta={conta} nuvem={nuvem} />}
       </main>
 
       <nav className="bnav" aria-label="Seções">
