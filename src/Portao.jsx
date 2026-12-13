@@ -28,6 +28,10 @@ const pcss = `
 .pt-check input{width:20px;height:20px;flex:none;accent-color:var(--green);margin-top:1px}
 .pt-warn{background:var(--amber-soft);border:1px solid #F3DFB5;color:#6B4A12;border-radius:12px;padding:12px 14px;font-size:13px}
 .pt-link{border:0;background:transparent;color:var(--green-ink);font-weight:600;padding:6px 0;text-align:left}
+.pt-senha{position:relative}
+.pt-senha .input{padding-right:46px}
+.pt-olho{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:42px;height:42px;border:0;background:transparent;color:var(--muted);display:grid;place-items:center;border-radius:9px}
+.pt-olho:hover{color:var(--ink)}
 .pt-foot{font-size:12.5px;color:var(--muted);text-align:center}
 .pt-ou{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px}
 .pt-ou::before,.pt-ou::after{content:"";flex:1;height:1px;background:var(--line)}
@@ -135,12 +139,12 @@ function Entrada({ onEntrar, onCriar, onGoogle, ocupado, erro, limparErro }) {
         <input id="pt-email" className="input" type="email" inputMode="email" value={f.email} onChange={set("email")} autoComplete="email" autoCapitalize="none" /></div>
       {modo !== "esqueci" && (
         <div className="field"><label htmlFor="pt-senha">Senha</label>
-          <input id="pt-senha" className="input" type="password" value={f.senha} onChange={set("senha")} autoComplete={modo === "criar" ? "new-password" : "current-password"} />
+          <Senha id="pt-senha" value={f.senha} onChange={set("senha")} autoComplete={modo === "criar" ? "new-password" : "current-password"} />
           {modo === "criar" && <p className="hint">Pelo menos {SENHA_MINIMA} caracteres. Ela também protege os seus dados.</p>}</div>
       )}
       {modo === "criar" && (
         <div className="field"><label htmlFor="pt-senha2">Repita a senha</label>
-          <input id="pt-senha2" className="input" type="password" value={f.senha2} onChange={set("senha2")} autoComplete="new-password" /></div>
+          <Senha id="pt-senha2" value={f.senha2} onChange={set("senha2")} autoComplete="new-password" /></div>
       )}
 
       {(local || erro) && <p className="err" role="alert">{local || erro}</p>}
@@ -167,7 +171,7 @@ function ConfirmarSenha({ email, onConfirmar, onSair, ocupado, erro }) {
       <h1>Destrancar seus dados</h1>
       <p>Você está conectado como <b>{email}</b>. Digite sua senha para abrir seus dados neste aparelho.</p>
       <div className="field"><label htmlFor="pt-conf">Senha</label>
-        <input id="pt-conf" className="input" type="password" value={senha} onChange={(e) => setSenha(e.target.value)} autoComplete="current-password" autoFocus /></div>
+        <Senha id="pt-conf" value={senha} onChange={(e) => setSenha(e.target.value)} autoComplete="current-password" autoFocus /></div>
       {erro && <p className="err" role="alert">{erro}</p>}
       <button className="btn" disabled={ocupado || !senha}>{ocupado ? "Aguarde…" : "Destrancar"}</button>
       <button type="button" className="pt-link" onClick={onSair}>Sair desta conta</button>
@@ -193,11 +197,11 @@ function SenhaDosDados({ email, nova, onUsar, onEsqueci, onSair, ocupado, erro }
         ? "Seus dados financeiros são embaralhados com uma senha que só você conhece. Nem o Google nem o Saldo Verde têm acesso a ela."
         : "Informe a senha dos dados para abri-los neste aparelho. Se a conta foi criada com e-mail e senha, é aquela mesma senha."}</p>
       <div className="field"><label htmlFor="pt-sd">Senha dos dados</label>
-        <input id="pt-sd" className="input" type="password" value={senha} onChange={(e) => { setSenha(e.target.value); setLocal(""); }} autoComplete={nova ? "new-password" : "current-password"} autoFocus />
+        <Senha id="pt-sd" value={senha} onChange={(e) => { setSenha(e.target.value); setLocal(""); }} autoComplete={nova ? "new-password" : "current-password"} autoFocus />
         {nova && <p className="hint">Pelo menos {SENHA_MINIMA} caracteres. Não precisa ser a senha do Google (e é melhor que não seja).</p>}</div>
       {nova && (
         <div className="field"><label htmlFor="pt-sd2">Repita a senha</label>
-          <input id="pt-sd2" className="input" type="password" value={senha2} onChange={(e) => { setSenha2(e.target.value); setLocal(""); }} autoComplete="new-password" /></div>
+          <Senha id="pt-sd2" value={senha2} onChange={(e) => { setSenha2(e.target.value); setLocal(""); }} autoComplete="new-password" /></div>
       )}
       {(local || erro) && <p className="err" role="alert">{local || erro}</p>}
       <button className="btn" disabled={ocupado || !senha}>{ocupado ? "Aguarde…" : nova ? "Proteger meus dados" : "Destrancar"}</button>
@@ -240,7 +244,7 @@ function PedirCodigo({ onUsar, onSair, ocupado, erro, comSenhaNova }) {
         <input id="pt-cod" className="input" value={codigo} onChange={(e) => setCodigo(e.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" /></div>
       {comSenhaNova && (
         <div className="field"><label htmlFor="pt-codn">Nova senha dos dados</label>
-          <input id="pt-codn" className="input" type="password" value={nova} onChange={(e) => setNova(e.target.value)} autoComplete="new-password" />
+          <Senha id="pt-codn" value={nova} onChange={(e) => setNova(e.target.value)} autoComplete="new-password" />
           <p className="hint">Pelo menos {SENHA_MINIMA} caracteres.</p></div>
       )}
       {erro && <p className="err" role="alert">{erro}</p>}
@@ -257,6 +261,22 @@ function PedirCodigo({ onUsar, onSair, ocupado, erro, comSenhaNova }) {
    Portão: decide qual tela mostrar e entrega a conta destrancada
    children({ uid, email, nome, chave, sair })
    ============================================================ */
+/* Campo de senha com o botão de olho para mostrar ou esconder o que foi digitado. */
+function Senha(props) {
+  const [ver, setVer] = useState(false);
+  return (
+    <div className="pt-senha">
+      <input className="input" type={ver ? "text" : "password"} autoCapitalize="none" autoCorrect="off" spellCheck={false} {...props} />
+      <button type="button" className="pt-olho" onClick={() => setVer(!ver)} aria-label={ver ? "Esconder a senha" : "Mostrar a senha"} aria-pressed={ver} title={ver ? "Esconder a senha" : "Mostrar a senha"}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />
+          {ver && <path d="M4 4l16 16" />}
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 export function Portao({ children }) {
   const [fase, setFase] = useState("carregando"); /* carregando | entrar | confirmar | dados | codigo | recuperar | pronto */
   const [sessao, setSessao] = useState(null);
