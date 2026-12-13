@@ -54,7 +54,7 @@ function Motivo({ plano, orcamentoCent }) {
 }
 
 /** Resumo curto do plano salvo, para a tela principal das dívidas. */
-export function ResumoDoPlano({ dividas, cfg, onAbrir }) {
+export function ResumoDoPlano({ dividas, cfg, onAbrir, onSimular }) {
   const c = { ...PADRAO, ...(cfg || {}) };
   const plano = c.orcamentoCent > 0 ? simularPlano(dividas, { ...c, mesInicial: todayStr().slice(0, 7) }) : null;
   return (
@@ -65,7 +65,10 @@ export function ResumoDoPlano({ dividas, cfg, onAbrir }) {
       ) : (
         <p style={{ margin: "0 0 12px", color: "var(--ink-2)" }}>{plano ? "O plano salvo precisa de ajuste com as dívidas de hoje." : "Diga quanto consegue pagar por mês e veja a ordem de pagamento, a data em que tudo acaba e quanto vai de juros."}</p>
       )}
-      <button className="btn" onClick={onAbrir}>{plano ? "Ver ou ajustar o plano" : "Montar meu plano"}</button>
+      <div className="dv-acts">
+        <button className="btn" onClick={onAbrir}>{plano ? "Ver ou ajustar o plano" : "Montar meu plano"}</button>
+        {onSimular && <button className="btn ghost" style={{ height: 44 }} onClick={onSimular}>E se…? Simular mudanças</button>}
+      </div>
     </div>
   );
 }

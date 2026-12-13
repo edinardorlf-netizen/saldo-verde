@@ -90,3 +90,13 @@ test("terceiros primeiro muda quem é quitado antes", () => {
   assert.equal(simularPlano(ds, { orcamentoCent: 60000, mesInicial: "2026-12" }).quitacoes[0].id, "a");
   assert.equal(simularPlano(ds, { orcamentoCent: 60000, terceirosPrimeiro: true, mesInicial: "2026-12" }).quitacoes[0].id, "t");
 });
+
+test("juros somados ao saldo continuam contados como juros", () => {
+  // B paga 400,00 por mês, menos que os juros (1.000,00 x 50% = 500,00): o que falta entra no saldo
+  const ds = [nd("b", { saldoCent: 100000, taxaMes: 5000, forma: "parcela_fixa", parcelaCent: 40000 }), nd("z", { saldoCent: 200000 })];
+  const p = simularPlano(ds, { orcamentoCent: 100000, estrategia: "manual", ordem: ["z", "b"], mesInicial: "2026-12" });
+  assert.equal(p.viavel, true);
+  assert.equal(p.pagoCent, 100000 + 200000 + p.jurosCent, "pago = dívidas + juros");
+  assert.equal(soma(p.meses, "principalCent"), 300000, "principal = só as dívidas originais");
+  assert.ok(p.meses.every((m) => m.pagoCent === m.jurosCent + m.principalCent));
+});

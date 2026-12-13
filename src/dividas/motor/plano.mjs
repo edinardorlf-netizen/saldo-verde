@@ -14,7 +14,8 @@
 
    Juros que não foram pagos no mês:
      dívida com pessoa → ficam anotados à parte e não rendem juros (juros simples);
-     demais            → entram no saldo (juros sobre juros).
+     demais            → entram no saldo (juros sobre juros). Continuam contados como juros:
+                         quando o saldo é pago, essa parte aparece em "juros", não em "principal".
    Valores em centavos. Funções puras.
    ===================================================================== */
 import { porTaxa, somar } from "./dinheiro.mjs";
@@ -65,13 +66,16 @@ export function simularPlano(dividas, { orcamentoCent = 0, estrategia = "avalanc
   if (orcamento < minimoCent) return { ...base, motivo: "abaixo_do_minimo" };
 
   const fila = ordemDePrioridade(abertas, { estrategia, ordem, terceirosPrimeiro });
-  const est = new Map(abertas.map((d) => [d.id, { d, saldo: d.saldoCent, juros: 0 }]));
+  /* saldo: o que deve (inclui juros já somados) · juros: juros do mês ainda não pagos · cap: juros somados ao saldo */
+  const est = new Map(abertas.map((d) => [d.id, { d, saldo: d.saldoCent, juros: 0, cap: 0 }]));
   const devido = (e) => e.saldo + e.juros;
   const pagar = (e, valor, linha) => {
     const v = Math.min(valor, devido(e));
     const emJuros = Math.min(v, e.juros);
-    e.juros -= emJuros; e.saldo -= v - emJuros;
-    linha.pagoCent += v; linha.jurosCent += emJuros; linha.principalCent += v - emJuros;
+    const noSaldo = v - emJuros;
+    const doCap = Math.min(noSaldo, e.cap);
+    e.juros -= emJuros; e.saldo -= noSaldo; e.cap -= doCap;
+    linha.pagoCent += v; linha.jurosCent += emJuros + doCap; linha.principalCent += noSaldo - doCap;
     return v;
   };
 
@@ -102,7 +106,7 @@ export function simularPlano(dividas, { orcamentoCent = 0, estrategia = "avalanc
     const quitadasNoMes = [];
     for (const [id, linha] of linhas) {
       const e = est.get(id);
-      if (e.juros > 0 && e.d.tipo !== "pessoa") { e.saldo += e.juros; e.juros = 0; }
+      if (e.juros > 0 && e.d.tipo !== "pessoa") { e.saldo += e.juros; e.cap += e.juros; e.juros = 0; }
       linha.saldoCent = devido(e);
       if (linha.saldoCent === 0) { quitadasNoMes.push(e.d.credor); quitacoes.push({ id, credor: e.d.credor, mes, numero: n + 1 }); }
     }
